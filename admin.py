@@ -1,4 +1,5 @@
 import os
+import html as _h
 import requests as req
 from functools import wraps
 from datetime import date, timedelta
@@ -7,6 +8,7 @@ from database import (
     db, gs, ss, get_users_for_broadcast, get_user, set_daily_limit,
     effective_daily_limit, grant_access, set_exam_limit, effective_exam_limit,
     delete_user, get_monthly_stats, get_available_months,
+    create_promo, list_promos, toggle_promo, delete_promo, promo_participants, norm_code,
 )
 
 app = Flask(__name__)
@@ -73,6 +75,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 <a href="/admin/stats" class="n {%stats%}"><i class="ti ti-message-2"></i> AI Statistika</a>
 <a href="/admin/streak" class="n {%streak%}"><i class="ti ti-flame"></i> Streak xabarlari</a>
 <a href="/admin/topics" class="n {%topics%}"><i class="ti ti-books"></i> Mavzular</a>
+<a href="/admin/promo" class="n {%promo%}"><i class="ti ti-ticket"></i> Promokodlar</a>
 <a href="/admin/broadcast" class="n {%bc%}"><i class="ti ti-speakerphone"></i> Xabar yuborish</a>
 <a href="/admin/settings" class="n {%sett%}"><i class="ti ti-settings"></i> Sozlamalar</a>
 <a href="/admin/logout" class="n" style="color:#e42a3b;margin-top:20px"><i class="ti ti-logout"></i> Chiqish</a>
@@ -81,7 +84,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 
 def pg(content, active=""):
     h = S.replace("{{CONTENT}}", content)
-    for k in ["dash","users","stats","streak","topics","bc","sett"]:
+    for k in ["dash","users","stats","streak","topics","bc","sett","promo"]:
         h = h.replace("{%"+k+"%}", "on" if k==active else "")
     return h
 
@@ -137,6 +140,7 @@ def dashboard():
     today = str(date.today())
     active = c.execute("SELECT COUNT(*) as n FROM users WHERE last_active=?", (today,)).fetchone()["n"]
     msgs = c.execute("SELECT SUM(msg_today) as s FROM users WHERE msg_date=?", (today,)).fetchone()["s"] or 0
+    promo_users = c.execute("SELECT COUNT(DISTINCT telegram_id) as n FROM promo_redemptions").fetchone()["n"]
     c.close()
     content = f"""<div class="tt">Dashboard</div>
     <div class="kpis">
@@ -146,6 +150,7 @@ def dashboard():
     <div class="kpi"><div class="n" style="color:#1baf7a">{premium}</div><div class="l">Premium</div></div>
     <div class="kpi"><div class="n" style="color:#7a4a00">{trial}</div><div class="l">Sinov</div></div>
     <div class="kpi"><div class="n" style="color:#e42a3b">{expired}</div><div class="l">Tugagan</div></div>
+    <div class="kpi"><div class="n" style="color:#8b6bff">{promo_users}</div><div class="l">Promokod bilan</div></div>
     </div>"""
     return pg(content, "dash")
 
@@ -555,7 +560,9 @@ def broadcast():
         ("expired","Muddati tugaganlarga"),("inactive_3","3+ kun kelmayotganlarga"),
         ("inactive_5","5+ kun kelmayotganlarga"),("inactive_10","10+ kun kelmayotganlarga"),
         ("streak_5","Streak 5🔥"),("streak_10","Streak 10🔥"),("streak_20","Streak 20"),
-        ("streak_30","Streak 30"),("streak_50","Streak 50"),("streak_60","Streak 60")])
+        ("streak_30","Streak 30"),("streak_50","Streak 50"),("streak_60","Streak 60"),
+        ("promo_all","🎟 Promokod bilan kirganlar (hammasi)")] +
+        [(f"promo:{p['code']}", f"🎟 Promokod: {p['code']}") for p in list_promos()])
     mopts = "".join(f'<option value="{v}">{l}</option>' for v,l in [
         ("","Faqat matn"),("photo","🖼 Rasm"),("video","🎬 Video"),
         ("audio","🎵 Audio"),("voice","🎤 Ovozli"),("document","📄 PDF")])
@@ -628,6 +635,116 @@ def settings():
     return pg(content, "sett")
 
 
+
+BOT_USERNAME = os.environ.get("BOT_USERNAME", "zamira_suhbatdosh_bot")
+
+
+def _pstat(r):
+    s = r["status"] or "—"
+    return {"premium": "⭐ Premium", "trial": "Sinov", "expired": "Tugagan", "blocked": "Bloklangan"}.get(s, s)
+
+
+@app.route("/admin/promo", methods=["GET", "POST"])
+@lr
+def promo():
+    msg = ""
+    if request.method == "POST":
+        act = request.form.get("action", "")
+        if act == "create":
+            try:
+                days = int(request.form.get("days") or 7)
+                mx = int(request.form.get("max_uses") or 0)
+            except ValueError:
+                days, mx = 7, 0
+            ok, res = create_promo(request.form.get("code", ""), days, mx,
+                                   request.form.get("expires_on") or None, request.form.get("note", ""))
+            msg = f'<div class="al">✅ Promokod yaratildi: <b>{_h.escape(res)}</b></div>' if ok else \
+                  f'<div class="al" style="background:#fde8ea;color:#c42b3a">❌ {_h.escape(res)}</div>'
+        elif act == "toggle":
+            toggle_promo(request.form.get("code", "")); msg = '<div class="al">✅ Holat o\'zgardi</div>'
+        elif act == "delete":
+            delete_promo(request.form.get("code", "")); msg = '<div class="al">✅ O\'chirildi (ishtirokchilar tarixi saqlanadi)</div>'
+    rows = ""
+    for p in list_promos():
+        code = _h.escape(p["code"])
+        lim = p["max_uses"] or "∞"
+        exp = _h.escape(p["expires_on"] or "—")
+        st = '<span class="sbp">Faol</span>' if p["active"] else '<span class="sbe">O\'chirilgan</span>'
+        tog = "O'chirish" if p["active"] else "Yoqish"
+        link = f"https://t.me/{BOT_USERNAME}?start=p_{code}"
+        rows += f"""<tr><td><a href="/admin/promo/{code}"><b>{code}</b></a><div class="muted">{_h.escape(p['note'] or '')}</div></td>
+        <td>{p['days']} kun</td><td>{p['used']} / {lim}</td><td>{exp}</td><td>{st}</td>
+        <td><input readonly value="{link}" onclick="this.select()" style="font-size:11px"></td>
+        <td style="white-space:nowrap"><a class="btn bo bs" href="/admin/promo/{code}">Ishtirokchilar ({p['cnt']})</a>
+        <form method="POST" style="display:inline"><input type="hidden" name="code" value="{code}"><input type="hidden" name="action" value="toggle">
+        <button class="btn bo bs">{tog}</button></form></td></tr>"""
+    empty1 = '<tr><td colspan="7" class="muted">Hali promokod yoq</td></tr>'
+    content = f"""<div class="tt">Promokodlar</div>{msg}
+    <div class="card"><div class="ch">Yangi promokod</div><div class="cb"><form method="POST">
+    <input type="hidden" name="action" value="create">
+    <div class="two"><div class="fg"><label>Kod (masalan: 5, ZAMIRA7, INSTA)</label><input name="code" required></div>
+    <div class="fg"><label>Necha kun Premium</label><input type="number" name="days" value="7" min="1"></div></div>
+    <div class="two"><div class="fg"><label>Maksimal foydalanish (0 = cheksiz)</label><input type="number" name="max_uses" value="0" min="0"></div>
+    <div class="fg"><label>Kod muddati (ixtiyoriy)</label><input type="date" name="expires_on"></div></div>
+    <div class="fg"><label>Izoh (qayerga berilgani, ixtiyoriy)</label><input name="note" placeholder="Masalan: Instagram reklama, dekabr"></div>
+    <button class="btn bp">Yaratish</button></form></div></div>
+    <div class="card"><div class="ch">Barcha promokodlar</div><div class="cb" style="overflow-x:auto"><table>
+    <tr><th>Kod</th><th>Muddat</th><th>Ishlatilgan</th><th>Kod tugashi</th><th>Holat</th><th>Havola (avto-kirish)</th><th></th></tr>
+    {rows or empty1}</table></div></div>"""
+    return pg(content, "promo")
+
+
+@app.route("/admin/promo/<code>", methods=["GET", "POST"])
+@lr
+def promo_detail(code):
+    code = norm_code(code)
+    msg = ""
+    parts = promo_participants(code)
+    if request.method == "POST":
+        text = (request.form.get("text") or "").strip()
+        who = request.form.get("who", "all")
+        today = date.today()
+        sent = 0
+        for r in parts:
+            if not r["telegram_id"]: continue
+            if who == "inactive_3":
+                la = r["last_active"]
+                if la and la >= str(today - timedelta(days=3)): continue
+            elif who == "expired" and r["status"] != "expired": continue
+            elif who == "active_premium" and r["status"] != "premium": continue
+            if text:
+                tg("sendMessage", chat_id=r["telegram_id"], text=text, parse_mode="HTML")
+                sent += 1
+        msg = f'<div class="al">✅ {sent} ta ishtirokchiga yuborildi</div>'
+    n = len(parts)
+    active = sum(1 for r in parts if r["status"] == "premium")
+    expired = sum(1 for r in parts if r["status"] == "expired")
+    today_s = str(date.today())
+    inact = sum(1 for r in parts if not r["last_active"] or r["last_active"] < str(date.today() - timedelta(days=3)))
+    rows = ""
+    for r in parts:
+        un = f"@{_h.escape(r['username'])}" if r["username"] else ""
+        rows += f"""<tr><td><b>{_h.escape(r['name'] or '—')}</b><div class="muted">{un} · {r['telegram_id']}</div></td>
+        <td>{_h.escape((r['redeemed_at'] or '')[:10])}</td><td>{_h.escape(r['promo_until'] or '—')}</td>
+        <td>{_pstat(r)}</td><td>{r['streak'] or 0}🔥</td><td>{_h.escape(r['last_active'] or '—')}</td></tr>"""
+    empty2 = '<tr><td colspan="6" class="muted">Hali hech kim kiritmagan</td></tr>'
+    content = f"""<div class="tt"><a href="/admin/promo" style="color:#7a8398;text-decoration:none">← Promokodlar</a> · {_h.escape(code)}</div>{msg}
+    <div class="kpis">
+    <div class="kpi"><div class="n">{n}</div><div class="l">Ishtirokchilar</div></div>
+    <div class="kpi"><div class="n" style="color:#1baf7a">{active}</div><div class="l">Hozir Premium</div></div>
+    <div class="kpi"><div class="n" style="color:#e42a3b">{expired}</div><div class="l">Muddati tugagan</div></div>
+    <div class="kpi"><div class="n" style="color:#7a4a00">{inact}</div><div class="l">3+ kun kelmagan</div></div></div>
+    <div class="card"><div class="ch">Ishtirokchilarga xabar</div><div class="cb"><form method="POST">
+    <div class="fg"><label>Kimga?</label><select name="who"><option value="all">Hammasiga</option>
+    <option value="inactive_3">3+ kun kelmaganlarga</option><option value="active_premium">Premium faollarga</option>
+    <option value="expired">Muddati tugaganlarga</option></select></div>
+    <div class="fg"><label>Matn</label><textarea name="text" rows="3" placeholder="Xabar matni..."></textarea></div>
+    <button class="btn bp">Yuborish</button></form></div></div>
+    <div class="card"><div class="ch">Ishtirokchilar</div><div class="cb" style="overflow-x:auto"><table>
+    <tr><th>Foydalanuvchi</th><th>Kiritgan sana</th><th>Premium gacha</th><th>Holat</th><th>Streak</th><th>Oxirgi faollik</th></tr>
+    {rows or empty2}</table></div></div>"""
+    return pg(content, "promo")
+
 # API for miniapp
 @app.route("/api/profile")
 def api_profile():
@@ -637,6 +754,17 @@ def api_profile():
     u = get_user(int(tid))
     if not u: return jsonify({"error":"not found"}), 404
     return jsonify({"name":u["name"],"streak":u["streak"],"status":u["status"],"last_active":u["last_active"]})
+
+
+@app.route("/api/learned")
+def api_learned():
+    tid = request.args.get("telegram_id")
+    if not tid: return jsonify({"error":"no id"}), 400
+    from database import get_learned_summary
+    try:
+        return jsonify(get_learned_summary(int(tid)))
+    except ValueError:
+        return jsonify({"error":"bad id"}), 400
 
 
 @app.route("/api/topics")
