@@ -240,14 +240,14 @@ var BOT = 'zamira_suhbatdosh_bot';
 var PREMIUM_LINK = 'https://t.me/m/06u2bDsNM2Ri';
 
 function openPremium(){
-  if (tg && tg.openTelegramLink) { tg.openTelegramLink(PREMIUM_LINK); }
+  if (tg && tg.openTelegramLink) { tg.openTelegramLink(PREMIUM_LINK); setTimeout(function(){ try{ tg.close(); }catch(e){} }, 350); }
   else { window.location.href = PREMIUM_LINK; }
 }
 
 function send(obj){
   var payload = obj.a === 'premium' ? 'premium' : (obj.a === 'topic' ? ('t_' + obj.id) : ('f_' + (obj.l || 'A1')));
   var url = 'https://t.me/' + BOT + '?start=' + payload;
-  if (tg && tg.openTelegramLink) { tg.openTelegramLink(url); }
+  if (tg && tg.openTelegramLink) { tg.openTelegramLink(url); setTimeout(function(){ try{ tg.close(); }catch(e){} }, 350); }
   else { window.location.href = url; }
 }
 
