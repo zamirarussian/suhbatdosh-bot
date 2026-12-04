@@ -17,6 +17,8 @@ from database import (
     add_history, clear_history, update_user,
     set_mode, clear_mode, inc_exam_step, get_topics,
     set_targets, get_targets, inc_target_turn, clear_targets, add_target_result,
+    record_items, get_review_items, get_seen_ru, get_learned_summary,
+    redeem_promo,
 )
 from lesson_api import get_lesson, get_week_lessons, build_daily_prompt, build_exam_prompt
 
@@ -337,11 +339,13 @@ BTN_TOPICS = "📚 Mavzu tanlash"
 BTN_FREE = "💬 Erkin suhbat"
 BTN_PROFILE = "👤 Profil"
 BTN_HELP = "❓ Yordam"
+BTN_LEARNED = "📖 O'rganganlarim"
 HELP_TEXT = ("❓ *Yordam*\n\n"
              "📚 *Mavzu tanlash* — tayyor mavzu bo'yicha gaplashing\n"
              "💬 *Erkin suhbat* — xohlagan narsa haqida\n"
              "🎤 Ovoz yuborsangiz ham bo'ladi, men ovoz bilan javob beraman\n"
-             "🎯 Har suhbatda 5 ta so'z va 5 ta ibora beriladi. /finish — natijani ko'rish\n"
+             "🎯 Har suhbatda 5 ta so'z va 5 ta ibora beriladi. /finish — natijani ko'rish, /lugat — o'rganganlaringiz\n"
+             "🎟 /promo — promokod kiritish\n"
              "🔄 /reset — suhbatni boshidan boshlash\n"
              "📋 /menu — menyuni ochish")
 
@@ -352,7 +356,7 @@ def bottom_keyboard():
     if MINIAPP_URL:
         row2.insert(0, KeyboardButton(BTN_PROFILE, web_app=WebAppInfo(url=MINIAPP_URL)))
     return ReplyKeyboardMarkup(
-        [[KeyboardButton(BTN_TOPICS), KeyboardButton(BTN_FREE)], row2],
+        [[KeyboardButton(BTN_TOPICS), KeyboardButton(BTN_FREE)], row2, [KeyboardButton(BTN_LEARNED)]],
         resize_keyboard=True,
     )
 
@@ -468,15 +472,74 @@ async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_menu(update.message)
 
 
+
+# ===== PROMOKOD =====
+PROMO_FAIL = {
+    "invalid": "❌ Bunday promokod topilmadi. Tekshirib, qayta yozing.",
+    "inactive": "❌ Bu promokod hozir faol emas.",
+    "expired": "❌ Bu promokodning muddati tugagan.",
+    "full": "❌ Bu promokod limiti tugagan.",
+    "already": "ℹ️ Siz allaqachon promokoddan foydalangansiz.",
+    "blocked": "Sizning kirishingiz cheklangan.",
+    "permanent": "ℹ️ Sizda allaqachon doimiy Premium bor, promokod kerak emas 🙂",
+}
+
+
+def gate_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎟 Promokodim bor", callback_data="promo:ask")],
+        [InlineKeyboardButton("🆓 7 kun bepul boshlash", callback_data="promo:free")],
+    ])
+
+
+async def send_gate(message):
+    text = gs("gate_text") or "Promokodingiz bormi, yoki 7 kunlik bepul sinovdan boshlaymizmi? 👇"
+    await message.reply_text(text, reply_markup=gate_keyboard())
+
+
+async def redeem_and_reply(message, uid, code):
+    status, info = redeem_promo(uid, code)
+    if status == "ok":
+        await message.reply_text(
+            f"🎉 Promokod qabul qilindi!\n\n⭐ Premium {info['days']} kunga ochildi (sana: {info['until']} gacha).\n"
+            "Cheksiz suhbat, ovozli javoblar va barcha mavzular sizniki.")
+        await send_menu(message)
+        return
+    kb = None
+    if status in ("invalid", "inactive", "expired", "full"):
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔁 Qayta kiritish", callback_data="promo:ask")],
+            [InlineKeyboardButton("🆓 Bepul davom etish", callback_data="promo:free")],
+        ])
+    await message.reply_text(PROMO_FAIL.get(status, "Xatolik"), reply_markup=kb)
+
+
+async def promo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    tid = update.effective_user.id
+    create_user(tid, update.effective_user.full_name, update.effective_user.username or "")
+    if context.args:
+        await redeem_and_reply(update.message, tid, context.args[0])
+        return
+    context.user_data["await_promo"] = True
+    await update.message.reply_text("🎟 Promokodni yozing 👇")
+
+
 # ===== /start payload parser =====
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tid = update.effective_user.id
+    is_new = get_user(tid) is None
     create_user(tid, update.effective_user.full_name, update.effective_user.username or "")
     clear_history(tid)
     clear_mode(tid)
+    clear_targets(tid)
+    context.user_data.pop("await_promo", None)
     lesson_system.pop(tid, None)
 
     payload = context.args[0] if context.args else ""
+    if payload.startswith("p_") and len(payload) > 2:
+        await send_welcome(update)
+        await redeem_and_reply(update.message, tid, payload[2:])
+        return
     parts = payload.split("_")
 
     if payload == "premium":
@@ -529,7 +592,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     await send_welcome(update)
-    await send_menu(update.message)
+    if is_new:
+        await send_gate(update.message)
+        await update.message.reply_text("👇", reply_markup=bottom_keyboard())
+    else:
+        await send_menu(update.message)
 
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -552,24 +619,26 @@ def _parse_json_obj(text):
     return json.loads(text[i:j + 1])
 
 
-def _gen_targets_sync(title, desc, level):
+def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     sys = ("Ты методист русского языка для узбекоязычных учеников. Верни СТРОГО JSON без пояснений вида "
            '{"words":[{"ru":"...","uz":"..."}],"phrases":[{"ru":"...","uz":"..."}]}. '
-           "Ровно 5 слов и ровно 5 готовых разговорных фраз (по 2–5 слов) по теме разговора. "
+           f"Ровно {need_w} слов и ровно {need_p} готовых разговорных фраз (по 2–5 слов) по теме разговора. "
            f"Уровень {level}: {'простые, самые частотные' if level == 'A1' else 'более сложные, употребительные'}. "
            "Слова — в начальной форме; фразы — естественные, которые можно сказать в разговоре. "
            "Поле uz — перевод на узбекский (латиница), коротко.")
-    raw = _groq_complete([{"role": "system", "content": sys},
-                          {"role": "user", "content": f"Тема: {title}. Описание: {desc}"}], max_tokens=700)
+    usr = f"Тема: {title}. Описание: {desc}"
+    if avoid:
+        usr += "\nНе используй эти слова и фразы, они уже были: " + "; ".join(avoid[:80])
+    raw = _groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}], max_tokens=700)
     data = _parse_json_obj(raw)
     def clean(items):
         out = []
-        for it in items[:5]:
+        for it in items[:8]:
             ru = str(it.get("ru", "")).strip(); uz = str(it.get("uz", "")).strip()
             if ru: out.append({"ru": ru, "uz": uz})
         return out
-    words, phrases = clean(data.get("words", [])), clean(data.get("phrases", []))
-    if len(words) < 3 or len(phrases) < 3:
+    words, phrases = clean(data.get("words", []))[:need_w], clean(data.get("phrases", []))[:need_p]
+    if (need_w and not words) or (need_p and not phrases):
         raise ValueError("maqsadlar yetarli emas")
     return words, phrases
 
@@ -578,11 +647,16 @@ async def setup_targets(message, uid, title, desc, level):
     """Suhbat boshida 5 so'z + 5 iborani tanlaydi, foydalanuvchiga ko'rsatadi va AI ko'rsatmasiga qo'shadi.
     Xato bo'lsa jimgina o'tkazib yuboriladi (suhbat baribir boshlanadi)."""
     clear_targets(uid)
+    # Oldin ishlatilmagan (❌) so'z/iboralar shu mavzuga qaytsin, qolgani yangi bo'lsin
+    rev_w = get_review_items(uid, title, "word", 2)
+    rev_p = get_review_items(uid, title, "phrase", 2)
+    avoid = get_seen_ru(uid, "word", title) + get_seen_ru(uid, "phrase", title)
     try:
-        words, phrases = await asyncio.to_thread(_gen_targets_sync, title, desc, level)
+        new_w, new_p = await asyncio.to_thread(_gen_targets_sync, title, desc, level, 5 - len(rev_w), 5 - len(rev_p), avoid)
     except Exception as e:
         logger.error(f"setup_targets: {e}")
         return
+    words, phrases = rev_w + new_w, rev_p + new_p
     set_targets(uid, title, level, words, phrases)
     lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM) + (
         "\n\nЦЕЛЬ УРОКА: ученик должен употребить в речи эти слова: "
@@ -590,9 +664,11 @@ async def setup_targets(message, uid, title, desc, level):
         "Не перечисляй и не диктуй их. Веди разговор так, чтобы ученик естественно их использовал: "
         "задавай вопросы, на которые эти слова и фразы — удобный ответ. Сам тоже используй их в своих репликах.")
     lines = ["🎯 *Bugungi maqsad:* suhbatda shularni ishlating\n", "📌 *So'zlar*"]
-    lines += [f"{i}. {w['ru']} — {w['uz']}" for i, w in enumerate(words, 1)]
+    lines += [f"{i}. {w['ru']} — {w['uz']}" + (" 🔁" if i <= len(rev_w) else "") for i, w in enumerate(words, 1)]
     lines += ["", "💬 *Iboralar*"]
-    lines += [f"{i}. {p['ru']} — {p['uz']}" for i, p in enumerate(phrases, 1)]
+    lines += [f"{i}. {p['ru']} — {p['uz']}" + (" 🔁" if i <= len(rev_p) else "") for i, p in enumerate(phrases, 1)]
+    if rev_w or rev_p:
+        lines += ["", "🔁 — oldingi safar ishlatilmagan, qayta urinib ko'ring"]
     lines += ["", "Tayyor bo'lsangiz, ovoz yuboring yoki yozing. Tugatish: /finish"]
     try:
         await message.reply_text("\n".join(lines), parse_mode="Markdown")
@@ -638,13 +714,33 @@ async def finish_session(message, uid):
     lines += ["", ("🔥 Ajoyib!" if got >= total * 0.8 else "👍 Yaxshi, davom eting!" if got >= total * 0.5 else
                    "💪 Keyingi safar ❌ belgilanganlarni ishlatib ko'ring.")]
     add_target_result(uid, t["topic"], nw, len(wu), np_, len(pu))
+    record_items(uid, t["topic"], "word", t["words"], wu)
+    record_items(uid, t["topic"], "phrase", t["phrases"], pu)
     clear_targets(uid); clear_history(uid); clear_mode(uid); lesson_system.pop(uid, None)
+    lines += ["", "📖 Barcha o'rganganlaringiz: /lugat"]
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Yana mashq", callback_data="menu:back")]])
     try:
         await message.reply_text("\n".join(lines), parse_mode="Markdown", reply_markup=kb)
     except Exception:
         await message.reply_text("\n".join(lines).replace("*", ""), reply_markup=kb)
     return True
+
+
+async def send_learned(message, uid):
+    s = get_learned_summary(uid)
+    if not s["learned"] and not s["review"]:
+        await message.reply_text("📖 Hali o'rganilgan so'z yo'q. Mavzu tanlab gaplashing, suhbat oxirida /finish bosing 🙂")
+        return
+    def fmt(items, limit=25):
+        return [f"• {i['ru']} — {i['uz']}" for i in items[:limit]]
+    lines = [f"📖 O'rganganlarim\n", f"✅ O'zlashtirilgan ({len(s['learned'])})"] + (fmt(s["learned"]) or ["—"])
+    lines += ["", f"🔁 Takrorlash kerak ({len(s['review'])})"] + (fmt(s["review"]) or ["—"])
+    lines += ["", "Takrorlash kerak so'zlar shu mavzuga qaytganingizda yana beriladi."]
+    await message.reply_text("\n".join(lines))
+
+
+async def learned_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await send_learned(update.message, update.effective_user.id)
 
 
 async def finish_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -726,10 +822,17 @@ async def _process_turn(update, tid, text):
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tid = update.effective_user.id
     _t = (update.message.text or "").strip()
+    if context.user_data.get("await_promo"):
+        context.user_data.pop("await_promo", None)
+        if _t not in (BTN_TOPICS, BTN_FREE, BTN_HELP, BTN_LEARNED, BTN_PROFILE):
+            await redeem_and_reply(update.message, tid, _t)
+            return
     if _t == BTN_TOPICS:
         await send_topics_list(update.message); return
     if _t == BTN_FREE:
         await start_free_chat(update, context); return
+    if _t == BTN_LEARNED:
+        await send_learned(update.message, tid); return
     if _t == BTN_HELP:
         await update.message.reply_text(HELP_TEXT, parse_mode="Markdown"); return
     if not await check(update, tid): return
@@ -791,6 +894,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception as e:
             logger.error(f"groq_score callback: {e}")
             await q.message.reply_text(GENERIC_ERROR_TEXT)
+    elif d.startswith("promo:"):
+        act = d.split(":", 1)[1]
+        if act == "ask":
+            context.user_data["await_promo"] = True
+            await q.message.reply_text("🎟 Promokodni yozing 👇")
+        else:
+            await send_menu(q.message)
     elif d.startswith("fin:"):
         if not await finish_session(q.message, uid):
             await q.message.reply_text("Faol suhbat yo'q. /menu")
@@ -835,6 +945,8 @@ def build_app():
     app.add_handler(CommandHandler("menu", menu_cmd))
     app.add_handler(CommandHandler("end", end_cmd))
     app.add_handler(CommandHandler("finish", finish_cmd))
+    app.add_handler(CommandHandler("lugat", learned_cmd))
+    app.add_handler(CommandHandler("promo", promo_cmd))
     app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, webapp_data))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.VOICE, handle_voice))
