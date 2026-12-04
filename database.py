@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import os
 from datetime import date, datetime, timedelta
@@ -44,6 +45,24 @@ def init():
     _add_col(c, "users", "premium_until", "TEXT")
     # Har bir userga alohida imtihon savollar soni: NULL = standart (exam_questions), son = maxsus
     _add_col(c, "users", "exam_limit", "INTEGER")
+
+    _add_col(c, "users", "trial_notified", "INTEGER DEFAULT 0")
+
+    # Suhbat maqsadlari (5 so'z + 5 ibora) va yakuniy natijalar
+    c.execute("""CREATE TABLE IF NOT EXISTS session_targets (
+        telegram_id INTEGER PRIMARY KEY,
+        topic TEXT, level TEXT,
+        words TEXT, phrases TEXT,
+        turns INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT (datetime('now'))
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS target_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        telegram_id INTEGER, topic TEXT,
+        used_words INTEGER, total_words INTEGER,
+        used_phrases INTEGER, total_phrases INTEGER,
+        created_at TEXT DEFAULT (datetime('now'))
+    )""")
 
     c.execute("""CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY, value TEXT
@@ -161,6 +180,17 @@ def _seed(c):
         for t,d,o in tops:
             c.execute("INSERT INTO topics (title,description,ord) VALUES (?,?,?)", (t,d,o))
     _seed_rtk_topics(c)
+    # Bir martalik: 7 kunlik bepul davr. Eski tugagan foydalanuvchilarga xabar ketmasin.
+    if not c.execute("SELECT 1 FROM settings WHERE key='v2_trial7'").fetchone():
+        c.execute("UPDATE users SET trial_notified=1 WHERE status!='trial'")
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('trial_days','7')")
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('free_limit','0')")
+        old = c.execute("SELECT value FROM settings WHERE key='trial_expired_text'").fetchone()
+        if (not old) or ("Admin bilan" in (old["value"] or "")):
+            c.execute("INSERT OR REPLACE INTO settings VALUES ('trial_expired_text', ?)", (
+                "⏰ 7 kunlik bepul davringiz tugadi.\n\nSuhbatdoshda gaplashishni davom ettirish uchun Premiumga o'ting:\n"
+                "• 1 oy — 99 000 so'm\n• 3 oy — 179 000 so'm (121 000 so'm tejaysiz)",))
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('v2_trial7','1')")
     c.commit()
 
 
@@ -179,8 +209,12 @@ def get_user(tid):
 
 def create_user(tid, name, username):
     c = db()
-    c.execute("INSERT OR IGNORE INTO users (telegram_id,name,username,trial_start) VALUES (?,?,?,?)",
-              (tid, name, username, str(date.today())))
+    try:
+        td = int(gs("trial_days") or 7)
+    except ValueError:
+        td = 7
+    c.execute("INSERT OR IGNORE INTO users (telegram_id,name,username,trial_start,trial_days) VALUES (?,?,?,?,?)",
+              (tid, name, username, str(date.today()), td))
     c.commit(); c.close()
 
 def update_user(tid, **kw):
@@ -206,7 +240,11 @@ def effective_daily_limit(u):
         return None if dl == 0 else dl
     if u["status"] == "premium":
         return None
-    return int(gs("free_limit") or 3)
+    try:
+        fl = int(gs("free_limit") or 3)
+    except ValueError:
+        fl = 3
+    return None if fl <= 0 else fl
 
 def check_access(tid):
     u = get_user(tid)
@@ -331,37 +369,6 @@ def clear_history(tid):
     c = db(); c.execute("DELETE FROM history WHERE telegram_id=?", (tid,)); c.commit(); c.close()
 
 
-# ===== TOPICS =====
-def get_topics():
-    c = db(); rows = c.execute("SELECT * FROM topics WHERE active=1 ORDER BY ord").fetchall(); c.close()
-    return [dict(r) for r in rows]
-
-
-# ===== BROADCAST =====
-def get_users_for_broadcast(target):
-    c = db()
-    today = str(date.today())
-    if target == "all":
-        rows = c.execute("SELECT telegram_id FROM users WHERE status!='blocked'").fetchall()
-    elif target == "premium":
-        rows = c.execute("SELECT telegram_id FROM users WHERE status='premium'").fetchall()
-    elif target == "trial":
-        rows = c.execute("SELECT telegram_id FROM users WHERE status='trial'").fetchall()
-    elif target == "expired":
-        rows = c.execute("SELECT telegram_id FROM users WHERE status='expired'").fetchall()
-    elif target.startswith("inactive_"):
-        days = int(target.split("_")[1])
-        cutoff = str(date.today() - timedelta(days=days))
-        rows = c.execute("SELECT telegram_id FROM users WHERE status!='blocked' AND (last_active < ? OR last_active IS NULL)", (cutoff,)).fetchall()
-    elif target.startswith("streak_"):
-        s = int(target.split("_")[1])
-        rows = c.execute("SELECT telegram_id FROM users WHERE streak=?", (s,)).fetchall()
-    else:
-        rows = []
-    c.close()
-    return [r["telegram_id"] for r in rows]
-
-
 # ===== OYLIK STATISTIKA (nechta odam gaplashdi, nechta savol-javob, taxminiy vaqt) =====
 def get_available_months():
     """History'da ma'lumot bor barcha oylar ro'yxati ('YYYY-MM'), yangisidan eskisiga."""
@@ -436,3 +443,63 @@ def get_monthly_stats(month=None):
         "total_est_minutes": sum(u["est_minutes"] for u in users_list),
         "users": users_list,
     }
+
+
+# ===== TOPICS =====
+def get_topics():
+    c = db(); rows = c.execute("SELECT * FROM topics WHERE active=1 ORDER BY ord").fetchall(); c.close()
+    return [dict(r) for r in rows]
+
+
+# ===== BROADCAST =====
+def get_users_for_broadcast(target):
+    c = db()
+    today = str(date.today())
+    if target == "all":
+        rows = c.execute("SELECT telegram_id FROM users WHERE status!='blocked'").fetchall()
+    elif target == "premium":
+        rows = c.execute("SELECT telegram_id FROM users WHERE status='premium'").fetchall()
+    elif target == "trial":
+        rows = c.execute("SELECT telegram_id FROM users WHERE status='trial'").fetchall()
+    elif target == "expired":
+        rows = c.execute("SELECT telegram_id FROM users WHERE status='expired'").fetchall()
+    elif target.startswith("inactive_"):
+        days = int(target.split("_")[1])
+        cutoff = str(date.today() - timedelta(days=days))
+        rows = c.execute("SELECT telegram_id FROM users WHERE status!='blocked' AND (last_active < ? OR last_active IS NULL)", (cutoff,)).fetchall()
+    elif target.startswith("streak_"):
+        s = int(target.split("_")[1])
+        rows = c.execute("SELECT telegram_id FROM users WHERE streak=?", (s,)).fetchall()
+    else:
+        rows = []
+    c.close()
+    return [r["telegram_id"] for r in rows]
+
+
+# ===== SUHBAT MAQSADLARI (so'z va iboralar) =====
+def set_targets(tid, topic, level, words, phrases):
+    c = db()
+    c.execute("INSERT OR REPLACE INTO session_targets (telegram_id,topic,level,words,phrases,turns) VALUES (?,?,?,?,?,0)",
+              (tid, topic, level, json.dumps(words, ensure_ascii=False), json.dumps(phrases, ensure_ascii=False)))
+    c.commit(); c.close()
+
+def get_targets(tid):
+    c = db(); r = c.execute("SELECT * FROM session_targets WHERE telegram_id=?", (tid,)).fetchone(); c.close()
+    if not r: return None
+    return {"topic": r["topic"], "level": r["level"], "turns": r["turns"],
+            "words": json.loads(r["words"] or "[]"), "phrases": json.loads(r["phrases"] or "[]")}
+
+def inc_target_turn(tid):
+    c = db(); c.execute("UPDATE session_targets SET turns=turns+1 WHERE telegram_id=?", (tid,))
+    r = c.execute("SELECT turns FROM session_targets WHERE telegram_id=?", (tid,)).fetchone()
+    c.commit(); c.close()
+    return r["turns"] if r else 0
+
+def clear_targets(tid):
+    c = db(); c.execute("DELETE FROM session_targets WHERE telegram_id=?", (tid,)); c.commit(); c.close()
+
+def add_target_result(tid, topic, uw, tw, up, tp):
+    c = db()
+    c.execute("INSERT INTO target_results (telegram_id,topic,used_words,total_words,used_phrases,total_phrases) VALUES (?,?,?,?,?,?)",
+              (tid, topic, uw, tw, up, tp))
+    c.commit(); c.close()
