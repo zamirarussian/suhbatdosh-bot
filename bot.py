@@ -16,6 +16,7 @@ from database import (
     update_streak, get_streak_msg, gs, get_history,
     add_history, clear_history, update_user,
     set_mode, clear_mode, inc_exam_step, get_topics,
+    set_targets, get_targets, inc_target_turn, clear_targets, add_target_result,
 )
 from lesson_api import get_lesson, get_week_lessons, build_daily_prompt, build_exam_prompt
 
@@ -340,6 +341,7 @@ HELP_TEXT = ("❓ *Yordam*\n\n"
              "📚 *Mavzu tanlash* — tayyor mavzu bo'yicha gaplashing\n"
              "💬 *Erkin suhbat* — xohlagan narsa haqida\n"
              "🎤 Ovoz yuborsangiz ham bo'ladi, men ovoz bilan javob beraman\n"
+             "🎯 Har suhbatda 5 ta so'z va 5 ta ibora beriladi. /finish — natijani ko'rish\n"
              "🔄 /reset — suhbatni boshidan boshlash\n"
              "📋 /menu — menyuni ochish")
 
@@ -413,6 +415,8 @@ async def begin_free(message, context, uid, level):
     lesson_system[uid] = FREE_SYSTEM + LEVEL_HINT.get(level, "")
     await message.reply_text(f"💬 Erkin suhbat ({level}) boshlandi! Ovoz yuboring yoki yozing.\n/menu — menyuga qaytish")
     await context.bot.send_chat_action(message.chat_id, "typing")
+    await setup_targets(message, uid, "Erkin suhbat", "свободный разговор о жизни, увлечениях, планах", level)
+    await context.bot.send_chat_action(message.chat_id, "typing")
     await _process_turn(fu, uid, "Начинаем. Поприветствуй меня и задай один открытый вопрос о моей жизни.")
 
 
@@ -431,6 +435,8 @@ async def start_topic(message, context, uid, topic_id):
     set_mode(uid, "topic")
     lesson_system[uid] = TOPIC_SYSTEM.format(title=topic["title"], desc=(topic.get("description") or topic["title"])) + LEVEL_HINT.get(_level_of(topic["title"]), "")
     await message.reply_text(f"📚 Mavzu: *{topic['title']}*\nBoshlaymiz! Ovoz yuboring yoki yozing.\n/menu — menyuga qaytish", parse_mode="Markdown")
+    await context.bot.send_chat_action(message.chat_id, "typing")
+    await setup_targets(message, uid, topic["title"], topic.get("description") or topic["title"], _level_of(topic["title"]) or "A1")
     await context.bot.send_chat_action(message.chat_id, "typing")
     await _process_turn(fu, uid, "Начинаем.")
 
@@ -530,9 +536,120 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tid = update.effective_user.id
     clear_history(tid)
     clear_mode(tid)
+    clear_targets(tid)
     lesson_system.pop(tid, None)
     await update.message.reply_text("Yangi suhbat boshlandi! 🔄")
     await send_menu(update.message)
+
+
+
+# ===== SUHBAT MAQSADI: 5 ta so'z + 5 ta ibora =====
+def _parse_json_obj(text):
+    text = (text or "").strip()
+    i, j = text.find("{"), text.rfind("}")
+    if i < 0 or j <= i:
+        raise ValueError("JSON topilmadi")
+    return json.loads(text[i:j + 1])
+
+
+def _gen_targets_sync(title, desc, level):
+    sys = ("Ты методист русского языка для узбекоязычных учеников. Верни СТРОГО JSON без пояснений вида "
+           '{"words":[{"ru":"...","uz":"..."}],"phrases":[{"ru":"...","uz":"..."}]}. '
+           "Ровно 5 слов и ровно 5 готовых разговорных фраз (по 2–5 слов) по теме разговора. "
+           f"Уровень {level}: {'простые, самые частотные' if level == 'A1' else 'более сложные, употребительные'}. "
+           "Слова — в начальной форме; фразы — естественные, которые можно сказать в разговоре. "
+           "Поле uz — перевод на узбекский (латиница), коротко.")
+    raw = _groq_complete([{"role": "system", "content": sys},
+                          {"role": "user", "content": f"Тема: {title}. Описание: {desc}"}], max_tokens=700)
+    data = _parse_json_obj(raw)
+    def clean(items):
+        out = []
+        for it in items[:5]:
+            ru = str(it.get("ru", "")).strip(); uz = str(it.get("uz", "")).strip()
+            if ru: out.append({"ru": ru, "uz": uz})
+        return out
+    words, phrases = clean(data.get("words", [])), clean(data.get("phrases", []))
+    if len(words) < 3 or len(phrases) < 3:
+        raise ValueError("maqsadlar yetarli emas")
+    return words, phrases
+
+
+async def setup_targets(message, uid, title, desc, level):
+    """Suhbat boshida 5 so'z + 5 iborani tanlaydi, foydalanuvchiga ko'rsatadi va AI ko'rsatmasiga qo'shadi.
+    Xato bo'lsa jimgina o'tkazib yuboriladi (suhbat baribir boshlanadi)."""
+    clear_targets(uid)
+    try:
+        words, phrases = await asyncio.to_thread(_gen_targets_sync, title, desc, level)
+    except Exception as e:
+        logger.error(f"setup_targets: {e}")
+        return
+    set_targets(uid, title, level, words, phrases)
+    lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM) + (
+        "\n\nЦЕЛЬ УРОКА: ученик должен употребить в речи эти слова: "
+        + ", ".join(w["ru"] for w in words) + "; и эти фразы: " + "; ".join(p["ru"] for p in phrases) + ". "
+        "Не перечисляй и не диктуй их. Веди разговор так, чтобы ученик естественно их использовал: "
+        "задавай вопросы, на которые эти слова и фразы — удобный ответ. Сам тоже используй их в своих репликах.")
+    lines = ["🎯 *Bugungi maqsad:* suhbatda shularni ishlating\n", "📌 *So'zlar*"]
+    lines += [f"{i}. {w['ru']} — {w['uz']}" for i, w in enumerate(words, 1)]
+    lines += ["", "💬 *Iboralar*"]
+    lines += [f"{i}. {p['ru']} — {p['uz']}" for i, p in enumerate(phrases, 1)]
+    lines += ["", "Tayyor bo'lsangiz, ovoz yuboring yoki yozing. Tugatish: /finish"]
+    try:
+        await message.reply_text("\n".join(lines), parse_mode="Markdown")
+    except Exception:
+        await message.reply_text("\n".join(lines).replace("*", ""))
+
+
+def _judge_targets_sync(user_text, words, phrases):
+    sys = ("Ты проверяешь, использовал ли ученик заданные слова и фразы в своих репликах. "
+           "Учитывай изменения формы (падеж, число, время). Ошибки грамматики допустимы, если слово или фраза узнаваемы. "
+           'Верни СТРОГО JSON: {"words":[true/false,...],"phrases":[true/false,...]} — по одному значению на каждый пункт, в том же порядке.')
+    usr = ("Реплики ученика:\n" + user_text + "\n\nСлова:\n" + "\n".join(f"{i}. {w['ru']}" for i, w in enumerate(words, 1))
+           + "\n\nФразы:\n" + "\n".join(f"{i}. {p['ru']}" for i, p in enumerate(phrases, 1)))
+    data = _parse_json_obj(_groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}], max_tokens=300))
+    def fit(arr, n):
+        arr = [bool(x) for x in (arr or [])][:n]
+        return arr + [False] * (n - len(arr))
+    return fit(data.get("words"), len(words)), fit(data.get("phrases"), len(phrases))
+
+
+async def finish_session(message, uid):
+    """Suhbat oxiri: nechta so'z/ibora ishlatilganini aytadi."""
+    t = get_targets(uid)
+    if not t:
+        return False
+    user_msgs = [m["content"] for m in get_history(uid, 60) if m["role"] == "user"]
+    if not user_msgs:
+        await message.reply_text("Siz hali gapirmadingiz. Avval bir-ikki gap yozing yoki ovoz yuboring 🙂")
+        return True
+    await message.reply_text("📊 Natijani hisoblayapman...")
+    try:
+        wu, pu = await asyncio.to_thread(_judge_targets_sync, "\n".join(user_msgs), t["words"], t["phrases"])
+    except Exception as e:
+        logger.error(f"finish_session: {e}")
+        await message.reply_text(GENERIC_ERROR_TEXT)
+        return True
+    nw, np_ = sum(wu), sum(pu)
+    lines = [f"🏁 *Suhbat yakuni*\n", f"📌 So'zlar: *{nw}/{len(wu)}*"]
+    lines += [f"{'✅' if ok else '❌'} {w['ru']}" for w, ok in zip(t["words"], wu)]
+    lines += ["", f"💬 Iboralar: *{np_}/{len(pu)}*"]
+    lines += [f"{'✅' if ok else '❌'} {p['ru']}" for p, ok in zip(t["phrases"], pu)]
+    total, got = len(wu) + len(pu), nw + np_
+    lines += ["", ("🔥 Ajoyib!" if got >= total * 0.8 else "👍 Yaxshi, davom eting!" if got >= total * 0.5 else
+                   "💪 Keyingi safar ❌ belgilanganlarni ishlatib ko'ring.")]
+    add_target_result(uid, t["topic"], nw, len(wu), np_, len(pu))
+    clear_targets(uid); clear_history(uid); clear_mode(uid); lesson_system.pop(uid, None)
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Yana mashq", callback_data="menu:back")]])
+    try:
+        await message.reply_text("\n".join(lines), parse_mode="Markdown", reply_markup=kb)
+    except Exception:
+        await message.reply_text("\n".join(lines).replace("*", ""), reply_markup=kb)
+    return True
+
+
+async def finish_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await finish_session(update.message, update.effective_user.id):
+        await end_cmd(update, context)
 
 
 async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -551,6 +668,7 @@ async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     clear_history(tid)
     clear_mode(tid)
+    clear_targets(tid)
     lesson_system.pop(tid, None)
     await update.message.reply_text(f"*Suhbat yakuni:*\n\n{score}", parse_mode="Markdown")
 
@@ -589,10 +707,15 @@ async def _process_turn(update, tid, text):
         await update.message.reply_text(f"🏁 {reply}")
         return
 
-    kb = InlineKeyboardMarkup([[
+    rows = [[
         InlineKeyboardButton("📝 Matnni ko'rish", callback_data=f"txt:{tid}"),
         InlineKeyboardButton("✅ Xatolar", callback_data=f"err:{tid}")
-    ]])
+    ]]
+    if mode in ("free", "topic") and get_targets(tid):
+        n = inc_target_turn(tid)
+        if n >= 3:
+            rows.append([InlineKeyboardButton("🏁 Yakunlash va natija", callback_data="fin:1")])
+    kb = InlineKeyboardMarkup(rows)
     ok = await send_voice(update, reply, reply_markup=kb)
     if not ok:
         # Ovoz yuborilmadi (Yandex bilan muammo) — foydalanuvchi "jim qolib" ketmasin,
@@ -668,6 +791,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception as e:
             logger.error(f"groq_score callback: {e}")
             await q.message.reply_text(GENERIC_ERROR_TEXT)
+    elif d.startswith("fin:"):
+        if not await finish_session(q.message, uid):
+            await q.message.reply_text("Faol suhbat yo'q. /menu")
     elif d.startswith("menu:"):
         action = d.split(":", 1)[1]
         if action.startswith("topics"):
@@ -708,6 +834,7 @@ def build_app():
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(CommandHandler("menu", menu_cmd))
     app.add_handler(CommandHandler("end", end_cmd))
+    app.add_handler(CommandHandler("finish", finish_cmd))
     app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, webapp_data))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.VOICE, handle_voice))
