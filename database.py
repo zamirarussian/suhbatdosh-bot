@@ -56,6 +56,33 @@ def init():
         turns INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now'))
     )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS learned_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        telegram_id INTEGER, kind TEXT, topic TEXT,
+        ru TEXT, uz TEXT,
+        status TEXT DEFAULT 'review',
+        seen_count INTEGER DEFAULT 0, used_count INTEGER DEFAULT 0,
+        last_seen TEXT DEFAULT (datetime('now'))
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_learned_user ON learned_items (telegram_id, kind)")
+    c.execute("""CREATE TABLE IF NOT EXISTS promo_codes (
+        code TEXT PRIMARY KEY,
+        days INTEGER DEFAULT 7,
+        max_uses INTEGER DEFAULT 0,
+        used INTEGER DEFAULT 0,
+        expires_on TEXT,
+        active INTEGER DEFAULT 1,
+        note TEXT DEFAULT '',
+        created_at TEXT DEFAULT (datetime('now'))
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS promo_redemptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT, telegram_id INTEGER,
+        redeemed_at TEXT DEFAULT (datetime('now')),
+        premium_until TEXT,
+        notified INTEGER DEFAULT 0, reminded INTEGER DEFAULT 0,
+        UNIQUE(code, telegram_id)
+    )""")
     c.execute("""CREATE TABLE IF NOT EXISTS target_results (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         telegram_id INTEGER, topic TEXT,
@@ -191,6 +218,15 @@ def _seed(c):
                 "⏰ 7 kunlik bepul davringiz tugadi.\n\nSuhbatdoshda gaplashishni davom ettirish uchun Premiumga o'ting:\n"
                 "• 1 oy — 99 000 so'm\n• 3 oy — 179 000 so'm (121 000 so'm tejaysiz)",))
         c.execute("INSERT OR REPLACE INTO settings VALUES ('v2_trial7','1')")
+    if not c.execute("SELECT 1 FROM settings WHERE key='v3_promo'").fetchone():
+        old = c.execute("SELECT value FROM settings WHERE key='welcome_text'").fetchone()
+        if (not old) or ("3 kunlik" in (old["value"] or "")):
+            c.execute("INSERT OR REPLACE INTO settings VALUES ('welcome_text', ?)", (
+                "Xush kelibsiz! 👋 Men Zamira — rus tili muallimingizman.\n\nSizda promokod bormi, yoki 7 kunlik bepul sinovni boshlaymizmi? 🚀",))
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('promo_expired_text', ?)", (
+            "⏰ Promokod bilan olgan Premium muddatingiz tugadi.\n\nGaplashishni davom ettirish uchun:\n"
+            "• 1 oy — 99 000 so'm\n• 3 oy — 179 000 so'm (121 000 so'm tejaysiz)",))
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('v3_promo','1')")
     c.commit()
 
 
@@ -229,6 +265,7 @@ def delete_user(tid):
     c = db()
     c.execute("DELETE FROM users WHERE telegram_id=?", (tid,))
     c.execute("DELETE FROM history WHERE telegram_id=?", (tid,))
+    c.execute("DELETE FROM learned_items WHERE telegram_id=?", (tid,))
     c.commit(); c.close()
 
 def effective_daily_limit(u):
@@ -463,6 +500,10 @@ def get_users_for_broadcast(target):
         rows = c.execute("SELECT telegram_id FROM users WHERE status='trial'").fetchall()
     elif target == "expired":
         rows = c.execute("SELECT telegram_id FROM users WHERE status='expired'").fetchall()
+    elif target == "promo_all":
+        rows = c.execute("SELECT DISTINCT telegram_id FROM promo_redemptions").fetchall()
+    elif target.startswith("promo:"):
+        rows = c.execute("SELECT DISTINCT telegram_id FROM promo_redemptions WHERE code=?", (target[6:].upper(),)).fetchall()
     elif target.startswith("inactive_"):
         days = int(target.split("_")[1])
         cutoff = str(date.today() - timedelta(days=days))
@@ -503,3 +544,133 @@ def add_target_result(tid, topic, uw, tw, up, tp):
     c.execute("INSERT INTO target_results (telegram_id,topic,used_words,total_words,used_phrases,total_phrases) VALUES (?,?,?,?,?,?)",
               (tid, topic, uw, tw, up, tp))
     c.commit(); c.close()
+
+
+# ===== O'RGANILGAN SO'Z VA IBORALAR =====
+def record_items(tid, topic, kind, items, used_flags):
+    """Suhbat oxirida har bir so'z/ibora holatini yozadi: ishlatilgan -> learned, aks holda review."""
+    c = db()
+    for it, used in zip(items, used_flags):
+        ru = (it.get("ru") or "").strip()
+        if not ru: continue
+        r = c.execute("SELECT id FROM learned_items WHERE telegram_id=? AND kind=? AND ru=?", (tid, kind, ru)).fetchone()
+        st = "learned" if used else "review"
+        if r:
+            c.execute("UPDATE learned_items SET status=?, topic=?, uz=?, seen_count=seen_count+1, used_count=used_count+?, "
+                      "last_seen=datetime('now') WHERE id=?", (st, topic, it.get("uz", ""), 1 if used else 0, r["id"]))
+        else:
+            c.execute("INSERT INTO learned_items (telegram_id,kind,topic,ru,uz,status,seen_count,used_count) VALUES (?,?,?,?,?,?,1,?)",
+                      (tid, kind, topic, ru, it.get("uz", ""), st, 1 if used else 0))
+    c.commit(); c.close()
+
+def get_review_items(tid, topic, kind, limit=2):
+    c = db()
+    rows = c.execute("SELECT ru,uz FROM learned_items WHERE telegram_id=? AND kind=? AND topic=? AND status='review' "
+                     "ORDER BY last_seen ASC LIMIT ?", (tid, kind, topic, limit)).fetchall()
+    c.close()
+    return [{"ru": r["ru"], "uz": r["uz"]} for r in rows]
+
+def get_seen_ru(tid, kind, topic=None, limit=80):
+    c = db()
+    if topic:
+        rows = c.execute("SELECT ru FROM learned_items WHERE telegram_id=? AND kind=? AND topic=? ORDER BY last_seen DESC LIMIT ?",
+                         (tid, kind, topic, limit)).fetchall()
+    else:
+        rows = c.execute("SELECT ru FROM learned_items WHERE telegram_id=? AND kind=? ORDER BY last_seen DESC LIMIT ?",
+                         (tid, kind, limit)).fetchall()
+    c.close()
+    return [r["ru"] for r in rows]
+
+def get_learned_summary(tid):
+    c = db()
+    rows = c.execute("SELECT kind,topic,ru,uz,status,seen_count,used_count FROM learned_items WHERE telegram_id=? "
+                     "ORDER BY last_seen DESC", (tid,)).fetchall()
+    c.close()
+    out = {"learned": [], "review": []}
+    for r in rows:
+        out["learned" if r["status"] == "learned" else "review"].append(
+            {"kind": r["kind"], "topic": r["topic"], "ru": r["ru"], "uz": r["uz"],
+             "seen": r["seen_count"], "used": r["used_count"]})
+    return out
+
+
+# ===== PROMOKODLAR =====
+import re as _re
+
+def norm_code(code):
+    return (code or "").strip().upper().replace(" ", "")
+
+def create_promo(code, days, max_uses=0, expires_on=None, note=""):
+    code = norm_code(code)
+    if not _re.fullmatch(r"[A-Z0-9_\-]{1,30}", code):
+        return False, "Kod faqat harf, raqam, _ va - dan iborat bo'lsin (1–30 belgi)"
+    c = db()
+    if c.execute("SELECT 1 FROM promo_codes WHERE code=?", (code,)).fetchone():
+        c.close(); return False, "Bunday kod allaqachon bor"
+    c.execute("INSERT INTO promo_codes (code,days,max_uses,expires_on,note) VALUES (?,?,?,?,?)",
+              (code, int(days), int(max_uses or 0), expires_on or None, note or ""))
+    c.commit(); c.close()
+    return True, code
+
+def list_promos():
+    c = db()
+    rows = c.execute("SELECT p.*, (SELECT COUNT(*) FROM promo_redemptions r WHERE r.code=p.code) AS cnt "
+                     "FROM promo_codes p ORDER BY p.created_at DESC").fetchall()
+    c.close()
+    return rows
+
+def toggle_promo(code):
+    c = db(); c.execute("UPDATE promo_codes SET active=1-active WHERE code=?", (norm_code(code),)); c.commit(); c.close()
+
+def delete_promo(code):
+    c = db(); c.execute("DELETE FROM promo_codes WHERE code=?", (norm_code(code),)); c.commit(); c.close()
+
+def promo_participants(code):
+    c = db()
+    rows = c.execute("""SELECT r.redeemed_at, r.premium_until AS promo_until, u.telegram_id, u.name, u.username,
+                               u.status, u.premium_until, u.streak, u.last_active
+                        FROM promo_redemptions r LEFT JOIN users u ON u.telegram_id=r.telegram_id
+                        WHERE r.code=? ORDER BY r.id DESC""", (norm_code(code),)).fetchall()
+    c.close()
+    return rows
+
+def redeem_promo(tid, code):
+    """Natija: (status, info). status: ok | invalid | inactive | expired | full | already | blocked | permanent"""
+    code = norm_code(code)
+    c = db()
+    p = c.execute("SELECT * FROM promo_codes WHERE code=?", (code,)).fetchone()
+    if not p:
+        c.close(); return "invalid", None
+    if not p["active"]:
+        c.close(); return "inactive", None
+    today = date.today()
+    if p["expires_on"]:
+        try:
+            if today > datetime.strptime(p["expires_on"], "%Y-%m-%d").date():
+                c.close(); return "expired", None
+        except ValueError:
+            pass
+    if p["max_uses"] and p["used"] >= p["max_uses"]:
+        c.close(); return "full", None
+    if c.execute("SELECT 1 FROM promo_redemptions WHERE telegram_id=?", (tid,)).fetchone():
+        c.close(); return "already", None
+    u = c.execute("SELECT * FROM users WHERE telegram_id=?", (tid,)).fetchone()
+    if not u:
+        c.close(); return "invalid", None
+    if u["status"] == "blocked":
+        c.close(); return "blocked", None
+    base = today
+    if u["status"] == "premium":
+        if not u["premium_until"]:
+            c.close(); return "permanent", None
+        try:
+            cur = datetime.strptime(u["premium_until"], "%Y-%m-%d").date()
+            if cur > base: base = cur
+        except ValueError:
+            pass
+    until = str(base + timedelta(days=int(p["days"])))
+    c.execute("UPDATE users SET status='premium', premium_until=?, trial_notified=1 WHERE telegram_id=?", (until, tid))
+    c.execute("INSERT INTO promo_redemptions (code,telegram_id,premium_until) VALUES (?,?,?)", (code, tid, until))
+    c.execute("UPDATE promo_codes SET used=used+1 WHERE code=?", (code,))
+    c.commit(); c.close()
+    return "ok", {"days": int(p["days"]), "until": until}
