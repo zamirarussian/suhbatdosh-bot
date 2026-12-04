@@ -54,7 +54,8 @@ def check_trial_expired():
     conn = db()
     users = conn.execute(
         "SELECT telegram_id, status, trial_start, trial_days, trial_notified FROM users "
-        "WHERE status IN ('trial','expired')").fetchall()
+        "WHERE status IN ('trial','expired') "
+        "AND telegram_id NOT IN (SELECT telegram_id FROM promo_redemptions)").fetchall()
     text = gs("trial_expired_text") or "Bepul davringiz tugadi. Premiumga o'ting."
     link = gs("premium_link") or PREMIUM_LINK
     kb = {"inline_keyboard": [[{"text": "⭐ Premium olish", "url": link}]]}
@@ -77,10 +78,39 @@ def check_trial_expired():
         logger.info(f"Sinov tugadi xabari: {sent} ta")
 
 
+def check_promo_expiry():
+    """Promokod bilan olingan Premium: oxirgi kunda eslatma, tugagach taklif (bir martadan)."""
+    from database import db
+    conn = db()
+    today = date.today()
+    link = gs("premium_link") or PREMIUM_LINK
+    kb = {"inline_keyboard": [[{"text": "⭐ Premium olish", "url": link}]]}
+    rows = conn.execute("SELECT r.id, r.telegram_id, r.premium_until, r.notified, r.reminded FROM promo_redemptions r").fetchall()
+    for r in rows:
+        try:
+            until = datetime.strptime(r["premium_until"], "%Y-%m-%d").date()
+            if until == today and not r["reminded"]:
+                tg_send(r["telegram_id"], "⏳ Promokod bilan olgan Premium muddatingiz bugun tugaydi. Davom ettirish uchun 👇", reply_markup=kb)
+                conn.execute("UPDATE promo_redemptions SET reminded=1 WHERE id=?", (r["id"],))
+            elif today > until and not r["notified"]:
+                conn.execute("UPDATE users SET status='expired', premium_until=NULL WHERE telegram_id=? "
+                             "AND status='premium' AND premium_until IS NOT NULL AND premium_until < ?",
+                             (r["telegram_id"], str(today)))
+                u = conn.execute("SELECT status FROM users WHERE telegram_id=?", (r["telegram_id"],)).fetchone()
+                if u and u["status"] == "expired":
+                    tg_send(r["telegram_id"], gs("promo_expired_text") or "Premium muddatingiz tugadi.", reply_markup=kb)
+                conn.execute("UPDATE promo_redemptions SET notified=1 WHERE id=?", (r["id"],))
+        except Exception as e:
+            logger.error(f"promo expiry: {e}")
+    conn.commit()
+    conn.close()
+
+
 def start_scheduler():
     s = BackgroundScheduler()
     s.add_job(daily_message, "interval", minutes=1)
     s.add_job(check_trial_expired, "interval", hours=1)
+    s.add_job(check_promo_expiry, "interval", hours=1)
     s.start()
     logger.info("Scheduler ishga tushdi")
     return s
