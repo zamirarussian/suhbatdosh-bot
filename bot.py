@@ -269,11 +269,16 @@ async def send_welcome(update):
     text = gs("welcome_text") or "Salom! 👋"
     mt = gs("welcome_media_type") or ""
     mid = gs("welcome_media_file_id") or ""
-    if mt == "photo" and mid:
-        await update.message.reply_photo(photo=mid, caption=text)
-    elif mt == "video" and mid:
-        await update.message.reply_video(video=mid, caption=text)
-    else:
+    try:
+        if mt == "photo" and mid:
+            await update.message.reply_photo(photo=mid, caption=text[:1024])
+        elif mt == "video" and mid:
+            await update.message.reply_video(video=mid, caption=text[:1024])
+        else:
+            await update.message.reply_text(text)
+    except Exception as e:
+        # Media file_id eskirgan/boshqa bot'dan bo'lsa ham /start to'xtab qolmasin
+        logger.error(f"send_welcome media xato: {e}")
         await update.message.reply_text(text)
 
 
@@ -525,7 +530,7 @@ async def promo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ===== /start payload parser =====
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tid = update.effective_user.id
     is_new = get_user(tid) is None
     create_user(tid, update.effective_user.full_name, update.effective_user.username or "")
@@ -555,6 +560,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if len(parts) == 2 and parts[0] == "f" and parts[1] in ("A1", "B1"):
         await begin_free(update.message, context, tid, parts[1])
+        return
+
+    if len(parts) == 3 and parts[0] in ("d", "ex") and not parts[2].isdigit():
+        await send_menu(update.message)
         return
 
     if len(parts) == 3 and parts[0] == "d":
@@ -591,12 +600,29 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(GENERIC_ERROR_TEXT)
         return
 
-    await send_welcome(update)
     if is_new:
+        await send_welcome(update)
         await send_gate(update.message)
         await update.message.reply_text("👇", reply_markup=bottom_keyboard())
     else:
         await send_menu(update.message)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/start — har qanday xatoda ham foydalanuvchi menyuni ko'radi."""
+    try:
+        await _start_inner(update, context)
+    except Exception as e:
+        logger.exception(f"/start xatosi: {e}")
+        try:
+            await update.message.reply_text("Salom! 👋 Menyuni ochaman 👇")
+            await send_menu(update.message)
+        except Exception as e2:
+            logger.error(f"/start zaxira menyu ham ishlamadi: {e2}")
+            try:
+                await update.message.reply_text("Salom! 👋 Boshlash uchun /menu yozing.")
+            except Exception:
+                pass
 
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -938,8 +964,19 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def on_error(update, context):
+    """Kutilmagan xatolar logda ko'rinadi; foydalanuvchi 'jim' qolmaydi (sababi ko'rsatilmaydi)."""
+    logger.error(f"Handler xatosi: {context.error}", exc_info=context.error)
+    try:
+        if isinstance(update, Update) and update.effective_message:
+            await update.effective_message.reply_text("⚠️ Kichik xatolik bo'ldi. Qayta urinib ko'ring yoki /menu yozing.")
+    except Exception:
+        pass
+
+
 def build_app():
     app = Application.builder().token(TOKEN).build()
+    app.add_error_handler(on_error)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(CommandHandler("menu", menu_cmd))
