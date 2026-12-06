@@ -8,6 +8,7 @@ from database import (
     db, gs, ss, get_users_for_broadcast, get_user, set_daily_limit,
     effective_daily_limit, grant_access, set_exam_limit, effective_exam_limit,
     delete_user, get_monthly_stats, get_available_months,
+    dash_stats, chat_overview, get_chat, user_card, attention_stats, retention_stats,
     create_promo, list_promos, toggle_promo, delete_promo, promo_participants, norm_code,
 )
 
@@ -32,7 +33,7 @@ S = """<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Zamira Admin</tit
 .lg{padding:0 20px 16px;border-bottom:1px solid #e8ecf6;margin-bottom:12px;font-weight:700;font-size:15px;color:#1f54e0}
 a.n{display:flex;align-items:center;gap:10px;padding:9px 20px;font-size:13px;color:#5a6070;text-decoration:none}
 a.n:hover{background:#f0f4ff;color:#1f54e0}a.n.on{background:#e8f0ff;color:#1f54e0;font-weight:500}a.n i{font-size:17px}
-.mn{margin-left:220px;padding:24px}.tt{font-size:20px;font-weight:700;margin-bottom:20px}
+.mn{margin-left:220px;padding:24px;flex:1;min-width:0}.tt{font-size:20px;font-weight:700;margin-bottom:20px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin-bottom:24px}
 .kpi{background:#fff;border-radius:10px;padding:16px;border:1px solid #e8ecf6}
 .kpi .n{font-size:26px;font-weight:700}.kpi .l{font-size:12px;color:#7a8398}
@@ -71,6 +72,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 </style></head><body><div class="lay">
 <div class="sb"><div class="lg">🤖 Zamira Admin</div>
 <a href="/admin" class="n {%dash%}"><i class="ti ti-chart-bar"></i> Dashboard</a>
+<a href="/admin/chats" class="n {%chats%}"><i class="ti ti-messages"></i> Suhbatlar</a>
 <a href="/admin/users" class="n {%users%}"><i class="ti ti-users"></i> Foydalanuvchilar</a>
 <a href="/admin/stats" class="n {%stats%}"><i class="ti ti-message-2"></i> AI Statistika</a>
 <a href="/admin/streak" class="n {%streak%}"><i class="ti ti-flame"></i> Streak xabarlari</a>
@@ -84,7 +86,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 
 def pg(content, active=""):
     h = S.replace("{{CONTENT}}", content)
-    for k in ["dash","users","stats","streak","topics","bc","sett","promo"]:
+    for k in ["dash","users","stats","streak","topics","bc","sett","promo","chats"]:
         h = h.replace("{%"+k+"%}", "on" if k==active else "")
     return h
 
@@ -129,29 +131,149 @@ def logout():
     session.clear(); return redirect("/admin/login")
 
 
+def _bars(vals, labels, color="#1f54e0", h=120, fmt=None):
+    mx = max(vals) if vals and max(vals) > 0 else 1
+    out = f'<div style="display:flex;align-items:flex-end;gap:4px;height:{h}px">'
+    for v, l in zip(vals, labels):
+        hh = max(2, int(v / mx * (h - 18))) if v else 2
+        tip = _h.escape(f"{l}: {v}")
+        out += (f'<div title="{tip}" style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%">'
+                f'<span style="font-size:10px;color:#7a8398;line-height:14px">{v if v else ""}</span>'
+                f'<div style="width:100%;height:{hh}px;background:{color};border-radius:4px 4px 0 0;opacity:{1 if v else .25}"></div></div>')
+    return out + "</div>"
+
+
+def _xlabels(labels):
+    n = len(labels)
+    step = 1 if n <= 10 else (2 if n <= 16 else 5)
+    cells = "".join(f'<div style="flex:1;min-width:0;text-align:center">{l[5:] if i % step == 0 else ""}</div>' for i, l in enumerate(labels))
+    return f'<div style="display:flex;gap:4px;font-size:10px;color:#9aa3b8;margin-top:4px">{cells}</div>'
+
+
+def _funnel_row(label, n, base, color):
+    pct = int(n / base * 100) if base else 0
+    return (f'<div style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">'
+            f'<span>{label}</span><b>{n} <span class="muted">({pct}%)</span></b></div>'
+            f'<div style="height:10px;background:#eef1f8;border-radius:6px;overflow:hidden"><div style="width:{pct}%;height:100%;background:{color};border-radius:6px"></div></div></div>')
+
+
 @app.route("/admin")
 @lr
 def dashboard():
-    c = db()
-    total = c.execute("SELECT COUNT(*) as n FROM users").fetchone()["n"]
-    premium = c.execute("SELECT COUNT(*) as n FROM users WHERE status='premium'").fetchone()["n"]
-    trial = c.execute("SELECT COUNT(*) as n FROM users WHERE status='trial'").fetchone()["n"]
-    expired = c.execute("SELECT COUNT(*) as n FROM users WHERE status='expired'").fetchone()["n"]
-    today = str(date.today())
-    active = c.execute("SELECT COUNT(*) as n FROM users WHERE last_active=?", (today,)).fetchone()["n"]
-    msgs = c.execute("SELECT SUM(msg_today) as s FROM users WHERE msg_date=?", (today,)).fetchone()["s"] or 0
-    promo_users = c.execute("SELECT COUNT(DISTINCT telegram_id) as n FROM promo_redemptions").fetchone()["n"]
-    c.close()
-    content = f"""<div class="tt">Dashboard</div>
-    <div class="kpis">
-    <div class="kpi"><div class="n">{total}</div><div class="l">Jami userlar</div></div>
-    <div class="kpi"><div class="n" style="color:#1f54e0">{active}</div><div class="l">Bugun faol</div></div>
-    <div class="kpi"><div class="n">{msgs}</div><div class="l">Bugun xabarlar</div></div>
-    <div class="kpi"><div class="n" style="color:#1baf7a">{premium}</div><div class="l">Premium</div></div>
-    <div class="kpi"><div class="n" style="color:#7a4a00">{trial}</div><div class="l">Sinov</div></div>
-    <div class="kpi"><div class="n" style="color:#e42a3b">{expired}</div><div class="l">Tugagan</div></div>
-    <div class="kpi"><div class="n" style="color:#8b6bff">{promo_users}</div><div class="l">Promokod bilan</div></div>
-    </div>"""
+    try:
+        days = int(request.args.get("d", 14))
+    except ValueError:
+        days = 14
+    days = days if days in (7, 14, 30) else 14
+    s = dash_stats(days)
+    st = s["status"]
+    total = s["total"] or 1
+    tabs = "".join(f'<a href="/admin?d={n}" class="btn {"bp" if n == days else "bo"} bs">{n} kun</a> ' for n in (7, 14, 30))
+
+    # holat doirasi (conic-gradient)
+    parts = [("premium", "#1baf7a", "Premium"), ("trial", "#e8a21c", "Sinov"), ("expired", "#b6bdd0", "Tugagan"), ("blocked", "#e42a3b", "Bloklangan")]
+    acc, grad, legend = 0, [], ""
+    for k, col, lab in parts:
+        n = st.get(k, 0); pc = n / total * 100
+        if n:
+            grad.append(f"{col} {acc:.1f}% {acc + pc:.1f}%")
+        acc += pc
+        legend += f'<div style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:6px"><i style="width:10px;height:10px;border-radius:3px;background:{col}"></i>{lab}<b style="margin-left:auto">{n}</b></div>'
+    donut = f'<div style="width:120px;height:120px;border-radius:50%;background:conic-gradient({", ".join(grad) or "#eef1f8 0 100%"});flex:none;display:flex;align-items:center;justify-content:center"><div style="width:76px;height:76px;border-radius:50%;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center"><b style="font-size:20px">{s["total"]}</b><span class="muted" style="font-size:10px">jami</span></div></div>'
+
+    avg = round(sum(s["messages"]) / max(1, sum(1 for x in s["active"] if x)) , 1) if sum(s["messages"]) else 0
+    hours_peak = max(range(24), key=lambda h: s["hours"][h]) if any(s["hours"]) else None
+    peak_txt = f"{hours_peak:02d}:00–{(hours_peak + 1) % 24:02d}:00" if hours_peak is not None else "—"
+
+    conv = round(s["premium"] / total * 100) if s["total"] else 0
+    kpi = lambda n, l, col="#1a1a2e": f'<div class="kpi"><div class="n" style="color:{col}">{n}</div><div class="l">{l}</div></div>'
+    kpis = (kpi(s["total"], "Jami foydalanuvchi") + kpi(s["today_active"], "Bugun faol", "#1f54e0") + kpi(s["today_msgs"], "Bugun xabarlar")
+            + kpi(s["premium"], "Premium", "#1baf7a") + kpi(f"{conv}%", "Premiumga o'tish", "#1baf7a") + kpi(st.get("trial", 0), "Sinovda", "#7a4a00")
+            + kpi(s["promo_users"], "Promokod bilan", "#8b6bff") + kpi(s["sessions"], "Tugatilgan mashqlar", "#0e8a73"))
+
+    funnel = (_funnel_row("Botga kirgan", s["total"], s["total"], "#c7d3f3")
+              + _funnel_row("Kamida 1 marta yozgan", s["talked"], s["total"], "#8aa5ee")
+              + _funnel_row("3+ xabar yozgan", s["f3"], s["total"], "#4f7dff")
+              + _funnel_row("10+ xabar yozgan", s["f10"], s["total"], "#1f54e0")
+              + _funnel_row("Premium", s["premium"], s["total"], "#1baf7a"))
+
+    bmax = max([n for _, n in s["buckets"]] + [1])
+    buckets = "".join(f'<div style="display:flex;align-items:center;gap:10px;font-size:13px;margin-bottom:8px"><span style="width:60px;color:#5a6070">{l}</span>'
+                      f'<div style="flex:1;height:14px;background:#eef1f8;border-radius:5px;overflow:hidden"><div style="width:{n / bmax * 100:.0f}%;height:100%;background:#8b6bff"></div></div><b style="width:36px;text-align:right">{n}</b></div>'
+                      for l, n in s["buckets"])
+
+    topics = "".join(f'<tr><td>{_h.escape(t)}</td><td style="text-align:right"><b>{n}</b></td><td style="text-align:right" class="muted">{u} kishi</td></tr>' for t, n, u in s["topics"]) \
+        or '<tr><td colspan="3" class="muted">Mavzu bo\'yicha ma\'lumot yangi suhbatlardan to\'planadi</td></tr>'
+
+    recent = ""
+    for r in s["recent"]:
+        nm = _h.escape(r["name"] or "—")
+        txt = _h.escape((r["content"] or "")[:90])
+        recent += (f'<a href="/admin/chat/{r["tid"]}" style="display:block;padding:10px 18px;border-bottom:1px solid #f0f2f8;text-decoration:none;color:inherit">'
+                   f'<div style="display:flex;justify-content:space-between;font-size:12px"><b>{nm}</b><span class="muted">{_h.escape(r["t"][5:16])}</span></div>'
+                   f'<div style="font-size:13px;color:#5a6070;margin-top:2px">{txt}</div></a>')
+    recent = recent or '<div class="cb muted">Hali xabar yo\'q</div>'
+
+    at = attention_stats()
+    def _att(color, title, sub, href):
+        return (f'<a href="{href}" style="display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid #f0f2f8;text-decoration:none;color:inherit">'
+                f'<i style="width:6px;height:34px;border-radius:3px;background:{color};flex:none"></i>'
+                f'<div style="flex:1"><div style="font-weight:600;font-size:13px">{title}</div><div class="muted">{sub}</div></div>'
+                f'<span style="color:#1f54e0;font-size:12px;font-weight:600">Ko\'rish →</span></a>')
+    att = ""
+    if at["trial_tomorrow"]: att += _att("#e8a21c", "Sinovi tugayapti", f'{at["trial_tomorrow"]} foydalanuvchi, bugun yoki ertaga', "/admin/users")
+    for p in at["promos"]: att += _att("#8b6bff", f'Promokod {_h.escape(p["code"])} to\'layapti', f'{p["used"]}/{p["max_uses"]} ishlatilgan', f'/admin/promo/{_h.escape(p["code"])}')
+    if at["premium_soon"]: att += _att("#1baf7a", "Premium muddati tugayapti", f'{at["premium_soon"]} foydalanuvchi, 3 kun ichida', "/admin/users")
+    if at["premium_idle"]: att += _att("#e42a3b", "Premium, lekin 3 kundan beri kirmagan", f'{at["premium_idle"]} foydalanuvchi', "/admin/users")
+    att = att or '<div class="cb muted">Hozircha diqqat talab qiladigan narsa yo\'q ✅</div>'
+    def _rc(v):
+        if v is None: return '<td><div style="height:30px;border:1px dashed #dfe5f3;border-radius:7px"></div></td>'
+        a = .12 + .88 * v / 100
+        return f'<td><div style="height:30px;border-radius:7px;background:rgba(31,84,224,{a:.2f});color:{"#fff" if v > 40 else "#15347e"};font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center">{v}%</div></td>'
+    ret = "".join(f'<tr><td class="muted" style="white-space:nowrap">{r["label"]}<br>({r["n"]} kishi)</td>' + "".join(_rc(v) for v in r["vals"]) + '</tr>'
+                  for r in retention_stats(4))
+    retention = (f'<table style="table-layout:fixed"><thead><tr><th></th><th>1-kun</th><th>3-kun</th><th>7-kun</th><th>14-kun</th></tr></thead><tbody>{ret}</tbody></table>'
+                 f'<div class="hint" style="margin:10px 0 0">Haftada kirganlarning necha foizi keyinroq qaytib yozgan</div>')
+
+    content = f"""<style>.g2{{display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start}}.g3{{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}}
+    @media(max-width:1000px){{.g2,.g3{{grid-template-columns:1fr}}}}.hint{{font-size:12px;color:#7a8398;margin:-4px 0 12px}}</style>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><div class="tt" style="margin:0">Dashboard</div><div>{tabs}</div></div>
+    <div class="kpis">{kpis}</div>
+
+    <div class="g3">
+      <div class="card"><div class="ch">Diqqat talab qiladi</div><div style="padding:0">{att}</div></div>
+      <div class="card"><div class="ch">Qaytib kelish (retention)</div><div class="cb">{retention}</div></div>
+    </div>
+
+    <div class="g2">
+      <div class="card"><div class="ch">Faol foydalanuvchilar (kunlik)</div><div class="cb">
+        <div class="hint">Har kuni kamida bitta xabar yozgan odamlar soni</div>{_bars(s["active"], s["labels"], "#1f54e0")}{_xlabels(s["labels"])}</div></div>
+      <div class="card"><div class="ch">Foydalanuvchilar holati</div><div class="cb" style="display:flex;gap:18px;align-items:center">{donut}<div style="flex:1">{legend}</div></div></div>
+    </div>
+
+    <div class="g3">
+      <div class="card"><div class="ch">Xabarlar soni (kunlik)</div><div class="cb">
+        <div class="hint">Kuniga o'rtacha {avg} xabar</div>{_bars(s["messages"], s["labels"], "#8b6bff")}{_xlabels(s["labels"])}</div></div>
+      <div class="card"><div class="ch">Yangi foydalanuvchilar (kunlik)</div><div class="cb">
+        <div class="hint">Botga birinchi marta kirganlar</div>{_bars(s["new_users"], s["labels"], "#1baf7a")}{_xlabels(s["labels"])}</div></div>
+    </div>
+
+    <div class="g3">
+      <div class="card"><div class="ch">Foydalanuvchi yo'li</div><div class="cb">{funnel}
+        <div class="hint" style="margin:0">Qaysi bosqichda odamlar to'xtab qolayotganini ko'rsatadi</div></div></div>
+      <div class="card"><div class="ch">Kim qancha yozadi</div><div class="cb">
+        <div class="hint">Yozgan xabarlar soni bo'yicha foydalanuvchilar</div>{buckets}</div></div>
+    </div>
+
+    <div class="g2">
+      <div class="card"><div class="ch">Qaysi soatda faol (oxirgi 30 kun)</div><div class="cb">
+        <div class="hint">Eng faol vaqt: <b>{peak_txt}</b> (Toshkent). Xabar yuborish uchun shu vaqt qulay.</div>
+        {_bars(s["hours"], [f"{h:02d}:00" for h in range(24)], "#e8a21c", 100)}
+        <div style="display:flex;gap:4px;font-size:10px;color:#9aa3b8;margin-top:4px">{"".join(f'<div style="flex:1;text-align:center">{h if h % 3 == 0 else ""}</div>' for h in range(24))}</div></div></div>
+      <div class="card"><div class="ch"><span>So'nggi xabarlar</span><a href="/admin/chats" class="muted" style="text-decoration:none">Hammasi →</a></div>{recent}</div>
+    </div>
+
+    <div class="card"><div class="ch">Eng ko'p tanlangan mavzular</div><div class="cb" style="padding:0"><table><tbody>{topics}</tbody></table></div></div>"""
     return pg(content, "dash")
 
 
@@ -176,7 +298,7 @@ def stats():
     for u in data["users"]:
         un = f" · @{u['username']}" if u["username"] else ""
         rows += f"""<tr>
-        <td>{u['name']}{un}</td>
+        <td><a href="/admin/chat/{u['tid']}" style="color:inherit;text-decoration:none">{u['name']}{un}</a></td>
         <td style="color:#7a8398">{u['tid']}</td>
         <td>{u['messages']}</td>
         <td>{u['active_days']}</td>
@@ -274,7 +396,7 @@ def users():
         <td style="font-size:12px;color:#5a6070">{daraja}</td>
         <td>{r["last_active"] or "—"}</td>
         <td><span class="{bc}">{sl}</span></td>
-        <td><button type="button" class="btn bo bs" onclick="openAcc(this)">⚙️ Dostup</button></td></tr>"""
+        <td style="white-space:nowrap"><a class="btn bo bs" href="/admin/chat/{r['telegram_id']}">💬 Suhbat</a> <button type="button" class="btn bo bs" onclick="openAcc(this)">⚙️ Dostup</button></td></tr>"""
 
     filt = "".join(f'<option value="{v}" {"selected" if sf==v else ""}>{l}</option>'
                    for v,l in [("all","Hammasi"),("premium","Premium"),("trial","Sinov"),("expired","Tugagan"),("blocked","Bloklangan")])
@@ -724,7 +846,7 @@ def promo_detail(code):
     rows = ""
     for r in parts:
         un = f"@{_h.escape(r['username'])}" if r["username"] else ""
-        rows += f"""<tr><td><b>{_h.escape(r['name'] or '—')}</b><div class="muted">{un} · {r['telegram_id']}</div></td>
+        rows += f"""<tr><td><a href="/admin/chat/{r['telegram_id']}" style="color:inherit;text-decoration:none"><b>{_h.escape(r['name'] or '—')}</b></a><div class="muted">{un} · {r['telegram_id']} · <a href="/admin/chat/{r['telegram_id']}">💬 suhbat</a></div></td>
         <td>{_h.escape((r['redeemed_at'] or '')[:10])}</td><td>{_h.escape(r['promo_until'] or '—')}</td>
         <td>{_pstat(r)}</td><td>{r['streak'] or 0}🔥</td><td>{_h.escape(r['last_active'] or '—')}</td></tr>"""
     empty2 = '<tr><td colspan="6" class="muted">Hali hech kim kiritmagan</td></tr>'
@@ -744,6 +866,136 @@ def promo_detail(code):
     <tr><th>Foydalanuvchi</th><th>Kiritgan sana</th><th>Premium gacha</th><th>Holat</th><th>Streak</th><th>Oxirgi faollik</th></tr>
     {rows or empty2}</table></div></div>"""
     return pg(content, "promo")
+
+_ST = {"premium": ("Premium", "#12915a"), "trial": ("Sinov", "#b45f06"), "expired": ("Tugagan", "#7a8398"), "blocked": ("Bloklangan", "#c42b3a")}
+
+
+def _initials(name):
+    p = [x for x in (name or "").replace("@", " ").split() if x]
+    return ((p[0][0] + (p[1][0] if len(p) > 1 else "")) if p else "?").upper()
+
+
+@app.route("/admin/chats")
+@lr
+def chats():
+    q = request.args.get("q", "").strip()
+    flt = request.args.get("f", "")
+    sel = request.args.get("u", type=int)
+    sent = request.args.get("sent")
+    items = chat_overview(q, 150, flt)
+    if sel is None and items:
+        sel = None  # mobil: ro'yxat; desktopda ham tanlanmaguncha bo'sh holat ko'rsatiladi
+
+    def href(**kw):
+        d = {"q": q, "f": flt, "u": sel}
+        d.update(kw)
+        return "/admin/chats?" + "&".join(f"{k}={_h.escape(str(v))}" for k, v in d.items() if v not in (None, ""))
+
+    chips = "".join(
+        f'<a href="{href(f=k, u=None)}" style="padding:6px 12px;border-radius:999px;font-size:12px;font-weight:600;text-decoration:none;'
+        f'{"background:#1f54e0;color:#fff" if flt == k else "background:#fff;border:1px solid #e0e4ef;color:#5a6070"}">{l}</a>'
+        for k, l in (("", "Hammasi"), ("premium", "Premium"), ("trial", "Sinov"), ("promo", "Promokod"), ("expired", "Tugagan")))
+
+    rows = ""
+    for r in items:
+        lab, col = _ST.get(r["status"], ("—", "#7a8398"))
+        on = r["tid"] == sel
+        who = "" if r["role"] == "user" else "🤖 "
+        rows += (f'<a href="{href(u=r["tid"])}" style="display:flex;gap:11px;padding:12px 14px;border-bottom:1px solid #eef1f8;text-decoration:none;color:inherit;background:{"#e8f0ff" if on else "#fff"}">'
+                 f'<div style="width:38px;height:38px;border-radius:50%;background:#dbe5ff;color:#1f54e0;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center;flex:none">{_h.escape(_initials(r["name"]))}</div>'
+                 f'<div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:6px"><b style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{_h.escape(r["name"])}</b>'
+                 f'<span class="muted" style="font-size:11px;white-space:nowrap">{_h.escape((r["t"] or "")[5:16])}</span></div>'
+                 f'<div style="font-size:12px;color:#5a6070;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">{who}{_h.escape((r["last"] or "")[:80])}</div>'
+                 f'<span style="display:inline-block;margin-top:5px;font-size:10px;font-weight:700;color:{col};border:1px solid {col}55;border-radius:999px;padding:1px 8px">{lab}</span></div></a>')
+    rows = rows or '<div class="muted" style="padding:20px">Suhbat topilmadi. Suhbatlar yangi versiyadan boshlab to\'liq saqlanadi.</div>'
+
+    listcol = (f'<div class="inb-l"><div style="padding:16px 14px 10px"><div style="font-size:18px;font-weight:700;margin-bottom:10px">Suhbatlar</div>'
+               f'<form method="GET" style="display:flex;gap:6px"><input type="hidden" name="f" value="{_h.escape(flt)}">'
+               f'<input name="q" value="{_h.escape(q)}" placeholder="Ism, ID yoki xabar matni..."><button class="btn bo bs">Qidir</button></form>'
+               f'<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">{chips}</div></div>'
+               f'<div style="flex:1;overflow-y:auto">{rows}</div></div>')
+
+    if not sel:
+        mid = '<div class="inb-m"><div class="muted" style="margin:auto;text-align:center;padding:30px">👈 Suhbatni ko\'rish uchun foydalanuvchini tanlang</div></div>'
+        right = ""
+    else:
+        u = get_user(sel)
+        mrows, total = get_chat(sel, 1000 if request.args.get("all") else 300)
+        cq = (request.args.get("cq") or "").strip().lower()
+        nm = _h.escape((u["name"] if u else "") or "—")
+        un = f"@{_h.escape(u['username'])} · " if u and u["username"] else ""
+        lab, col = _ST.get(u["status"] if u else "", ("—", "#7a8398"))
+        pu = f" · {u['premium_until']} gacha" if u and u["status"] == "premium" and u["premium_until"] else ""
+        body, last_day, last_topic = "", "", None
+        for r in mrows:
+            day, hm = (r["t"] or "")[:10], (r["t"] or "")[11:16]
+            if day != last_day:
+                body += f'<div style="text-align:center;margin:12px 0 6px"><span class="sbe">{_h.escape(day)}</span></div>'; last_day = day
+            tp = r["topic"] or ""
+            if tp and tp != last_topic:
+                body += f'<div style="text-align:center;margin:6px 0;font-size:12px;color:#7a8398">📚 {_h.escape(tp)}</div>'
+            last_topic = tp
+            t = _h.escape(r["content"] or "")
+            if cq and cq in (r["content"] or "").lower():
+                i = t.lower().find(cq)
+                if i >= 0: t = t[:i] + '<mark style="background:#fff2a8">' + t[i:i + len(cq)] + "</mark>" + t[i + len(cq):]
+            is_u = r["role"] == "user"
+            al, bg, fg = ("flex-start", "#fff", "#1a1a2e") if is_u else ("flex-end", "#1f54e0", "#fff")
+            bd = "border:1px solid #e8ecf6;" if is_u else ""
+            body += (f'<div style="display:flex;justify-content:{al};margin:4px 0"><div style="max-width:76%;background:{bg};color:{fg};{bd}border-radius:14px;padding:8px 12px;font-size:14px;line-height:1.45;white-space:pre-wrap;word-break:break-word">'
+                     f'{t}<div style="font-size:10px;opacity:.6;margin-top:3px;text-align:right">{"👤" if is_u else "🤖"} {hm}</div></div></div>')
+        body = body or '<div class="muted" style="padding:20px;text-align:center">Bu foydalanuvchining suhbati hali saqlanmagan.</div>'
+        more = "" if total <= len(mrows) else f'<a class="btn bo bs" href="{href(all=1)}">Oldingisini ko\'rsatish ({len(mrows)}/{total})</a>'
+        ok = '<div class="al" style="margin:0 0 8px">✅ Xabar yuborildi</div>' if sent else ""
+        mid = (f'<div class="inb-m"><div style="display:flex;align-items:center;gap:10px;padding:12px 18px;background:#fff;border-bottom:1px solid #e8ecf6">'
+               f'<a href="{href(u=None)}" class="inb-back" style="text-decoration:none;color:#7a8398">←</a>'
+               f'<div style="flex:1;min-width:0"><b>{nm}</b><div class="muted">{un}ID {sel}</div></div>'
+               f'<span style="font-size:12px;font-weight:700;color:{col}">{lab}{pu}</span></div>'
+               f'<div style="padding:8px 18px;background:#fff;border-bottom:1px solid #e8ecf6;display:flex;gap:8px;align-items:center"><form method="GET" style="display:flex;gap:6px;flex:1">'
+               f'<input type="hidden" name="u" value="{sel}"><input type="hidden" name="q" value="{_h.escape(q)}"><input type="hidden" name="f" value="{_h.escape(flt)}">'
+               f'<input name="cq" value="{_h.escape(cq)}" placeholder="Suhbat ichidan qidirish..." style="max-width:240px"><button class="btn bo bs">Qidir</button></form>{more}</div>'
+               f'<div id="chatbox" style="flex:1;overflow-y:auto;padding:14px 18px;background:#f5f7fb">{body}</div>'
+               f'<form method="POST" action="/admin/chat/{sel}" style="padding:12px 18px;background:#fff;border-top:1px solid #e8ecf6">{ok}'
+               f'<div style="display:flex;gap:8px"><textarea name="text" rows="2" placeholder="Shu foydalanuvchiga bot nomidan yozish..." style="resize:none"></textarea>'
+               f'<button class="btn bp">Yuborish</button></div></form></div>')
+        c = user_card(sel)
+        res = c["result"]
+        res_txt = f'{res["used_words"]}/{res["total_words"]} so\'z · {res["used_phrases"]}/{res["total_phrases"]} ibora' if res else "—"
+        stat = lambda n, l: f'<div style="background:#eef3fd;border-radius:12px;padding:10px 12px"><div style="font-size:20px;font-weight:700">{n}</div><div class="muted">{l}</div></div>'
+        kv = lambda k, v: f'<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;font-size:13px"><span class="muted">{k}</span><b style="text-align:right">{v}</b></div>'
+        pr = _h.escape(c["promo"]["code"]) if c["promo"] else "—"
+        LRN = "o'rganilgan so'z/ibora"
+        BTN = "Premium / holatni o'zgartirish"
+        right = (f'<div class="inb-r"><div style="font-size:11px;font-weight:700;letter-spacing:.06em;color:#9aa3b8;margin-bottom:10px">FOYDALANUVCHI</div>'
+                 f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">{stat(c["msgs"], "xabar yozgan")}{stat(str((u["streak"] if u else 0) or 0) + "🔥", "streak")}'
+                 f'{stat(c["learned"], LRN)}{stat(total, "jami yozuv")}</div>'
+                 f'{kv("Oxirgi natija", res_txt)}{kv("Oxirgi mavzu", _h.escape(c["topic"] or "—"))}{kv("Promokod", pr)}'
+                 f'{kv("Birinchi yozgan", _h.escape(c["first"][:10] or "—"))}{kv("Oxirgi faollik", _h.escape((u["last_active"] if u else "") or "—"))}'
+                 f'<a href="/admin/users" class="btn bp" style="display:block;text-align:center;margin-top:14px">{BTN}</a>'
+                 f'<div class="muted" style="margin-top:8px;font-size:11px">«Foydalanuvchilar» sahifasida shu odamni toping va holatini o\'zgartiring.</div></div>')
+
+    content = f"""<style>.mn{{padding:0!important}}.inb{{display:flex;height:100vh}}
+    .inb-l{{width:320px;flex:none;background:#fff;border-right:1px solid #e8ecf6;display:flex;flex-direction:column;min-height:0}}
+    .inb-m{{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}}
+    .inb-r{{width:280px;flex:none;background:#fff;border-left:1px solid #e8ecf6;padding:18px 16px;overflow-y:auto}}
+    .inb-back{{display:none}}
+    @media(max-width:1100px){{.inb-r{{display:none}}}}
+    @media(max-width:760px){{.inb{{height:auto;min-height:100vh}}.inb-l{{width:100%;{"display:none;" if sel else ""}}}.inb-m{{{"" if sel else "display:none;"}height:100vh}}.inb-back{{display:inline}}}}</style>
+    <div class="inb">{listcol}{mid}{right}</div>
+    <script>var b=document.getElementById('chatbox');if(b)b.scrollTop=b.scrollHeight;</script>"""
+    return pg(content, "chats")
+
+
+@app.route("/admin/chat/<int:tid>", methods=["GET", "POST"])
+@lr
+def chat_view(tid):
+    if request.method == "POST":
+        text = (request.form.get("text") or "").strip()
+        if text:
+            tg("sendMessage", chat_id=tid, text=text, parse_mode="HTML")
+            return redirect(f"/admin/chats?u={tid}&sent=1")
+    return redirect(f"/admin/chats?u={tid}")
+
 
 # API for miniapp
 @app.route("/api/profile")
