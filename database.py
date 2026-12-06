@@ -69,6 +69,14 @@ def init():
         last_seen TEXT DEFAULT (datetime('now'))
     )""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_learned_user ON learned_items (telegram_id, kind)")
+    c.execute("""CREATE TABLE IF NOT EXISTS chat_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        telegram_id INTEGER, role TEXT, content TEXT,
+        mode TEXT DEFAULT '', topic TEXT DEFAULT '',
+        created_at TEXT DEFAULT (datetime('now'))
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_chatlog_user ON chat_log (telegram_id, id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_chatlog_time ON chat_log (created_at)")
     c.execute("""CREATE TABLE IF NOT EXISTS promo_codes (
         code TEXT PRIMARY KEY,
         days INTEGER DEFAULT 7,
@@ -222,6 +230,9 @@ def _seed(c):
                 "⏰ 7 kunlik bepul davringiz tugadi.\n\nSuhbatdoshda gaplashishni davom ettirish uchun Premiumga o'ting:\n"
                 "• 1 oy — 99 000 so'm\n• 3 oy — 179 000 so'm (121 000 so'm tejaysiz)",))
         c.execute("INSERT OR REPLACE INTO settings VALUES ('v2_trial7','1')")
+    if not c.execute("SELECT 1 FROM settings WHERE key='v4_chatlog'").fetchone():
+        c.execute("INSERT INTO chat_log (telegram_id,role,content,created_at) SELECT telegram_id,role,content,created_at FROM history")
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('v4_chatlog','1')")
     if not c.execute("SELECT 1 FROM settings WHERE key='v3_promo'").fetchone():
         old = c.execute("SELECT value FROM settings WHERE key='welcome_text'").fetchone()
         if (not old) or ("3 kunlik" in (old["value"] or "")):
@@ -270,6 +281,7 @@ def delete_user(tid):
     c.execute("DELETE FROM users WHERE telegram_id=?", (tid,))
     c.execute("DELETE FROM history WHERE telegram_id=?", (tid,))
     c.execute("DELETE FROM learned_items WHERE telegram_id=?", (tid,))
+    c.execute("DELETE FROM chat_log WHERE telegram_id=?", (tid,))
     c.commit(); c.close()
 
 def effective_daily_limit(u):
@@ -404,7 +416,17 @@ def get_history(tid, limit=20):
     return [{"role":r["role"],"content":r["content"]} for r in reversed(rows)]
 
 def add_history(tid, role, content):
-    c = db(); c.execute("INSERT INTO history (telegram_id,role,content) VALUES (?,?,?)", (tid,role,content)); c.commit(); c.close()
+    c = db()
+    c.execute("INSERT INTO history (telegram_id,role,content) VALUES (?,?,?)", (tid,role,content))
+    # Doimiy jurnal: history suhbat boshida tozalanadi, chat_log esa admin ko'rishi uchun saqlanadi
+    try:
+        u = c.execute("SELECT mode FROM users WHERE telegram_id=?", (tid,)).fetchone()
+        t = c.execute("SELECT topic FROM session_targets WHERE telegram_id=?", (tid,)).fetchone()
+        c.execute("INSERT INTO chat_log (telegram_id,role,content,mode,topic) VALUES (?,?,?,?,?)",
+                  (tid, role, content, (u["mode"] if u else "") or "", (t["topic"] if t else "") or ""))
+    except Exception:
+        pass
+    c.commit(); c.close()
 
 def clear_history(tid):
     c = db(); c.execute("DELETE FROM history WHERE telegram_id=?", (tid,)); c.commit(); c.close()
@@ -415,7 +437,7 @@ def get_available_months():
     """History'da ma'lumot bor barcha oylar ro'yxati ('YYYY-MM'), yangisidan eskisiga."""
     c = db()
     rows = c.execute(
-        "SELECT DISTINCT substr(created_at,1,7) as m FROM history WHERE role='user' ORDER BY m DESC"
+        "SELECT DISTINCT substr(created_at,1,7) as m FROM chat_log WHERE role='user' ORDER BY m DESC"
     ).fetchall()
     c.close()
     return [r["m"] for r in rows]
@@ -431,18 +453,18 @@ def get_monthly_stats(month=None):
         month = date.today().strftime("%Y-%m")
     c = db()
     total_users = c.execute(
-        "SELECT COUNT(DISTINCT telegram_id) as n FROM history WHERE role='user' AND substr(created_at,1,7)=?",
+        "SELECT COUNT(DISTINCT telegram_id) as n FROM chat_log WHERE role='user' AND substr(created_at,1,7)=?",
         (month,)
     ).fetchone()["n"]
     total_messages = c.execute(
-        "SELECT COUNT(*) as n FROM history WHERE role='user' AND substr(created_at,1,7)=?",
+        "SELECT COUNT(*) as n FROM chat_log WHERE role='user' AND substr(created_at,1,7)=?",
         (month,)
     ).fetchone()["n"]
 
     rows = c.execute("""
         SELECT telegram_id, substr(created_at,1,10) as d,
                MIN(created_at) as t0, MAX(created_at) as t1, COUNT(*) as cnt
-        FROM history
+        FROM chat_log
         WHERE role='user' AND substr(created_at,1,7)=?
         GROUP BY telegram_id, d
     """, (month,)).fetchall()
@@ -678,3 +700,156 @@ def redeem_promo(tid, code):
     c.execute("UPDATE promo_codes SET used=used+1 WHERE code=?", (code,))
     c.commit(); c.close()
     return "ok", {"days": int(p["days"]), "until": until}
+
+
+# ===== DASHBOARD VA SUHBAT JURNALI =====
+def dash_stats(days=14):
+    """Dashboard uchun barcha ko'rsatkichlar (Toshkent vaqti = UTC+5)."""
+    days = max(3, min(int(days), 90))
+    c = db()
+    today = date.today()
+    labels = [str(today - timedelta(days=i)) for i in range(days - 1, -1, -1)]
+    msgs = {r["d"]: (r["n"], r["u"]) for r in c.execute(
+        "SELECT substr(datetime(created_at,'+5 hours'),1,10) d, COUNT(*) n, COUNT(DISTINCT telegram_id) u "
+        "FROM chat_log WHERE role='user' AND created_at >= datetime('now', ?) GROUP BY d", (f"-{days+1} days",)).fetchall()}
+    newu = {r["d"]: r["n"] for r in c.execute(
+        "SELECT created_at d, COUNT(*) n FROM users WHERE created_at >= ? GROUP BY created_at", (labels[0],)).fetchall()}
+    out = {
+        "labels": labels,
+        "messages": [msgs.get(x, (0, 0))[0] for x in labels],
+        "active": [msgs.get(x, (0, 0))[1] for x in labels],
+        "new_users": [newu.get(x, 0) for x in labels],
+    }
+    q = lambda s, p=(): c.execute(s, p).fetchone()[0]
+    total = q("SELECT COUNT(*) FROM users")
+    out["total"] = total
+    out["status"] = {r["status"]: r["n"] for r in c.execute("SELECT status, COUNT(*) n FROM users GROUP BY status").fetchall()}
+    per_user = [r["n"] for r in c.execute("SELECT COUNT(*) n FROM chat_log WHERE role='user' GROUP BY telegram_id").fetchall()]
+    out["talked"] = len(per_user)
+    out["f3"] = sum(1 for n in per_user if n >= 3)
+    out["f10"] = sum(1 for n in per_user if n >= 10)
+    out["premium"] = out["status"].get("premium", 0)
+    out["buckets"] = [("1 xabar", sum(1 for n in per_user if n == 1)), ("2–3", sum(1 for n in per_user if 2 <= n <= 3)),
+                      ("4–10", sum(1 for n in per_user if 4 <= n <= 10)), ("11–30", sum(1 for n in per_user if 11 <= n <= 30)),
+                      ("30+", sum(1 for n in per_user if n > 30))]
+    hrs = {r["h"]: r["n"] for r in c.execute(
+        "SELECT CAST(strftime('%H',datetime(created_at,'+5 hours')) AS INTEGER) h, COUNT(*) n FROM chat_log "
+        "WHERE role='user' AND created_at >= datetime('now','-30 days') GROUP BY h").fetchall()}
+    out["hours"] = [hrs.get(h, 0) for h in range(24)]
+    out["topics"] = [(r["topic"], r["n"], r["u"]) for r in c.execute(
+        "SELECT topic, COUNT(*) n, COUNT(DISTINCT telegram_id) u FROM chat_log WHERE role='user' AND topic!='' "
+        "GROUP BY topic ORDER BY n DESC LIMIT 8").fetchall()]
+    out["promo_users"] = q("SELECT COUNT(DISTINCT telegram_id) FROM promo_redemptions")
+    out["recent"] = [dict(r) for r in c.execute(
+        "SELECT c.telegram_id tid, u.name, u.username, c.content, datetime(c.created_at,'+5 hours') t "
+        "FROM chat_log c LEFT JOIN users u ON u.telegram_id=c.telegram_id WHERE c.role='user' ORDER BY c.id DESC LIMIT 12").fetchall()]
+    out["today_active"] = out["active"][-1]
+    out["today_msgs"] = out["messages"][-1]
+    out["sessions"] = q("SELECT COUNT(*) FROM target_results")
+    c.close()
+    return out
+
+
+def chat_overview(q="", limit=100, flt=""):
+    """Suhbatlar ro'yxati: oxirgi xabar bo'yicha tartiblangan foydalanuvchilar.
+    flt: '' | premium | trial | expired | promo"""
+    c = db()
+    sql = """SELECT l.telegram_id tid, u.name, u.username, u.status, SUM(CASE WHEN l.role='user' THEN 1 ELSE 0 END) AS n,
+                    MAX(l.id) AS last_id
+             FROM chat_log l LEFT JOIN users u ON u.telegram_id=l.telegram_id"""
+    where, params = [], []
+    if q:
+        where.append("(u.name LIKE ? OR u.username LIKE ? OR CAST(l.telegram_id AS TEXT) LIKE ? OR l.content LIKE ?)")
+        params += [f"%{q}%"] * 4
+    if flt in ("premium", "trial", "expired"):
+        where.append("u.status=?"); params.append(flt)
+    elif flt == "promo":
+        where.append("l.telegram_id IN (SELECT telegram_id FROM promo_redemptions)")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " GROUP BY l.telegram_id ORDER BY last_id DESC LIMIT ?"
+    rows = c.execute(sql, params + [limit]).fetchall()
+    out = []
+    for r in rows:
+        last = c.execute("SELECT role, content, datetime(created_at,'+5 hours') t FROM chat_log WHERE id=?", (r["last_id"],)).fetchone()
+        out.append({"tid": r["tid"], "name": r["name"] or "—", "username": r["username"] or "", "status": r["status"] or "",
+                    "n": r["n"], "last": last["content"] if last else "", "role": last["role"] if last else "", "t": last["t"] if last else ""})
+    c.close()
+    return out
+
+
+def user_card(tid):
+    """Foydalanuvchi profili uchun qo'shimcha ma'lumotlar (suhbatlar sahifasining o'ng paneli)."""
+    c = db()
+    q = lambda s, p=(): c.execute(s, p).fetchone()
+    msgs = q("SELECT COUNT(*) FROM chat_log WHERE telegram_id=? AND role='user'", (tid,))[0]
+    learned = q("SELECT COUNT(*) FROM learned_items WHERE telegram_id=?", (tid,))[0]
+    promo = q("SELECT code, redeemed_at FROM promo_redemptions WHERE telegram_id=? ORDER BY id DESC LIMIT 1", (tid,))
+    res = q("SELECT used_words, total_words, used_phrases, total_phrases, topic, created_at FROM target_results "
+            "WHERE telegram_id=? ORDER BY id DESC LIMIT 1", (tid,))
+    first = q("SELECT datetime(MIN(created_at),'+5 hours') FROM chat_log WHERE telegram_id=?", (tid,))[0]
+    topic = q("SELECT topic FROM chat_log WHERE telegram_id=? AND topic!='' ORDER BY id DESC LIMIT 1", (tid,))
+    c.close()
+    return {"msgs": msgs, "learned": learned, "promo": dict(promo) if promo else None,
+            "result": dict(res) if res else None, "first": first or "", "topic": topic[0] if topic else ""}
+
+
+def attention_stats():
+    """Dashboard: 'Diqqat talab qiladi' bloki uchun sonlar."""
+    c = db()
+    today = date.today()
+    q = lambda s, p=(): c.execute(s, p).fetchone()[0]
+    trial_rows = c.execute("SELECT trial_start, trial_days FROM users WHERE status='trial'").fetchall()
+    tomorrow = 0
+    for r in trial_rows:
+        try:
+            end = datetime.strptime(r["trial_start"], "%Y-%m-%d").date() + timedelta(days=r["trial_days"] or 3)
+            if end - today <= timedelta(days=1) and end >= today:
+                tomorrow += 1
+        except (TypeError, ValueError):
+            pass
+    soon = str(today + timedelta(days=3))
+    prem_soon = q("SELECT COUNT(*) FROM users WHERE status='premium' AND premium_until IS NOT NULL AND premium_until<=? AND premium_until>=?",
+                  (soon, str(today)))
+    idle = q("SELECT COUNT(*) FROM users WHERE status='premium' AND (last_active IS NULL OR last_active<?)",
+             (str(today - timedelta(days=3)),))
+    promos = [dict(r) for r in c.execute(
+        "SELECT code, used, max_uses FROM promo_codes WHERE active=1 AND max_uses>0 AND used*10>=max_uses*8 ORDER BY used DESC LIMIT 3").fetchall()]
+    c.close()
+    return {"trial_tomorrow": tomorrow, "premium_soon": prem_soon, "premium_idle": idle, "promos": promos}
+
+
+def retention_stats(weeks=4):
+    """Haftalik guruhlar: ro'yxatdan o'tgan hafta -> 1/3/7/14-kunda qaytib yozganlar ulushi (%).
+    None = hali vaqt yetmagan."""
+    c = db()
+    today = date.today()
+    out = []
+    monday = today - timedelta(days=today.weekday())
+    for w in range(weeks - 1, -1, -1):
+        ws = monday - timedelta(days=7 * w)
+        we = ws + timedelta(days=6)
+        users = [r["telegram_id"] for r in c.execute(
+            "SELECT telegram_id FROM users WHERE created_at>=? AND created_at<=?", (str(ws), str(we))).fetchall()]
+        row = {"label": ws.strftime("%d.%m"), "n": len(users), "vals": []}
+        for d in (1, 3, 7, 14):
+            if not users or ws + timedelta(days=d) > today:
+                row["vals"].append(None); continue
+            ids = ",".join(str(int(x)) for x in users)
+            k = c.execute(
+                f"""SELECT COUNT(DISTINCT l.telegram_id) FROM chat_log l JOIN users u ON u.telegram_id=l.telegram_id
+                    WHERE l.telegram_id IN ({ids}) AND l.role='user'
+                    AND date(datetime(l.created_at,'+5 hours')) >= date(u.created_at, '+{d} day')""").fetchone()[0]
+            row["vals"].append(round(k / len(users) * 100))
+        out.append(row)
+    c.close()
+    return out
+
+
+def get_chat(tid, limit=400):
+    c = db()
+    rows = c.execute("SELECT * FROM (SELECT id, role, content, mode, topic, datetime(created_at,'+5 hours') t FROM chat_log "
+                     "WHERE telegram_id=? ORDER BY id DESC LIMIT ?) ORDER BY id ASC", (tid, limit)).fetchall()
+    total = c.execute("SELECT COUNT(*) FROM chat_log WHERE telegram_id=?", (tid,)).fetchone()[0]
+    c.close()
+    return rows, total
