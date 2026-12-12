@@ -20,7 +20,7 @@ from database import (
     record_items, get_review_items, get_seen_ru, get_learned_summary,
     redeem_promo,
 )
-from lesson_api import get_lesson, get_week_lessons, build_daily_prompt, build_exam_prompt
+from lesson_api import get_lesson, get_week_lessons, build_daily_prompt, build_exam_prompt, pick_daily_targets, daily_topic_key
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -573,7 +573,19 @@ async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("Hozircha bu dars tayyor emas 😔 Birozdan keyin urinib ko'ring.")
             return
         set_mode(tid, "daily", level=level, day=day)
+        clear_history(tid)
         lesson_system[tid] = build_daily_prompt(lesson)
+        # Bugungi maqsad: 5 so'z + 5 ibora — shu kunning HAQIQIY lug'atidan (AI o'ylab topmaydi)
+        try:
+            tkey = daily_topic_key(lesson, level, day)
+            fixed = pick_daily_targets(
+                lesson,
+                get_review_items(tid, tkey, "word", 5), get_review_items(tid, tkey, "phrase", 5),
+                get_seen_ru(tid, "word", tkey), get_seen_ru(tid, "phrase", tkey))
+            if fixed[0] or fixed[1]:
+                await setup_targets(update.message, tid, tkey, "", level.upper(), fixed=fixed, tail=False)
+        except Exception as e:
+            logger.error(f"daily targets: {e}")
         tpl = gs("daily_start_text") or "Salom! Bugun «{topic}» mavzusida gaplashamiz. Tayyormisiz?"
         text = tpl.replace("{topic}", lesson.get("topic", ""))
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Ketdik!", callback_data=f"godaily:{tid}")]])
@@ -669,20 +681,25 @@ def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     return words, phrases
 
 
-async def setup_targets(message, uid, title, desc, level):
+async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True):
     """Suhbat boshida 5 so'z + 5 iborani tanlaydi, foydalanuvchiga ko'rsatadi va AI ko'rsatmasiga qo'shadi.
+    fixed=(words, phrases, n_review_w, n_review_p) berilsa — AI o'ylab topmaydi (kunlik dars lug'atidan).
     Xato bo'lsa jimgina o'tkazib yuboriladi (suhbat baribir boshlanadi)."""
     clear_targets(uid)
-    # Oldin ishlatilmagan (❌) so'z/iboralar shu mavzuga qaytsin, qolgani yangi bo'lsin
-    rev_w = get_review_items(uid, title, "word", 2)
-    rev_p = get_review_items(uid, title, "phrase", 2)
-    avoid = get_seen_ru(uid, "word", title) + get_seen_ru(uid, "phrase", title)
-    try:
-        new_w, new_p = await asyncio.to_thread(_gen_targets_sync, title, desc, level, 5 - len(rev_w), 5 - len(rev_p), avoid)
-    except Exception as e:
-        logger.error(f"setup_targets: {e}")
-        return
-    words, phrases = rev_w + new_w, rev_p + new_p
+    if fixed:
+        words, phrases, nrw, nrp = fixed
+        rev_w, rev_p = words[:nrw], phrases[:nrp]
+    else:
+        # Oldin ishlatilmagan (❌) so'z/iboralar shu mavzuga qaytsin, qolgani yangi bo'lsin
+        rev_w = get_review_items(uid, title, "word", 2)
+        rev_p = get_review_items(uid, title, "phrase", 2)
+        avoid = get_seen_ru(uid, "word", title) + get_seen_ru(uid, "phrase", title)
+        try:
+            new_w, new_p = await asyncio.to_thread(_gen_targets_sync, title, desc, level, 5 - len(rev_w), 5 - len(rev_p), avoid)
+        except Exception as e:
+            logger.error(f"setup_targets: {e}")
+            return
+        words, phrases = rev_w + new_w, rev_p + new_p
     set_targets(uid, title, level, words, phrases)
     lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM) + (
         "\n\nЦЕЛЬ УРОКА: ученик должен употребить в речи эти слова: "
@@ -695,7 +712,10 @@ async def setup_targets(message, uid, title, desc, level):
     lines += [f"{i}. {p['ru']} — {p['uz']}" + (" 🔁" if i <= len(rev_p) else "") for i, p in enumerate(phrases, 1)]
     if rev_w or rev_p:
         lines += ["", "🔁 — oldingi safar ishlatilmagan, qayta urinib ko'ring"]
-    lines += ["", "Tayyor bo'lsangiz, ovoz yuboring yoki yozing. Tugatish: /finish"]
+    if tail:
+        lines += ["", "Tayyor bo'lsangiz, ovoz yuboring yoki yozing. Tugatish: /finish"]
+    else:
+        lines += ["", "Suhbat oxirida natijangizni aytaman. Tugatish: /finish"]
     try:
         await message.reply_text("\n".join(lines), parse_mode="Markdown")
     except Exception:
@@ -860,9 +880,9 @@ async def _process_turn(update, tid, text):
         InlineKeyboardButton("📝 Matnni ko'rish", callback_data=f"txt:{tid}"),
         InlineKeyboardButton("✅ Xatolar", callback_data=f"err:{tid}")
     ]]
-    if mode in ("free", "topic") and get_targets(tid):
+    if mode in ("free", "topic", "daily") and get_targets(tid):
         n = inc_target_turn(tid)
-        if n >= 3:
+        if n >= (4 if mode == "daily" else 3):
             rows.append([InlineKeyboardButton("🏁 Yakunlash va natija", callback_data="fin:1")])
     kb = InlineKeyboardMarkup(rows)
     ok = await send_voice(update, reply, reply_markup=kb)

@@ -72,31 +72,115 @@ CONVO_STYLE = (
 )
 
 
+def _active(items):
+    """Faol (passive=False) elementlar. Hech biri belgilanmagan bo'lsa — hammasi."""
+    return [x for x in (items or []) if not x.get("passive")]
+
+
+def _passive(items):
+    return [x for x in (items or []) if x.get("passive")]
+
+
+def daily_topic_key(lesson, level=None, day=None):
+    """learned_items'da shu kunni aniqlovchi kalit: o'tgan safar ishlatilmagan so'zlar aynan shu kunga qaytadi."""
+    level = (level or lesson.get("level") or "a1").upper()
+    day = day or lesson.get("day") or ""
+    return f"{level} · {day}-kun · {lesson.get('topic', '')}".strip()
+
+
+def pick_daily_targets(lesson, review_w=None, review_p=None, seen_w=None, seen_p=None, need_w=5, need_p=5):
+    """Kunlik maqsad: so'z va iboralar FAQAT shu kunning haqiqiy lug'atidan olinadi (AI o'ylab topmaydi).
+    Avval o'tgan safar ishlatilmaganlar (review), keyin hali ko'rilmaganlar, keyin qolganlari."""
+    def pick(pool, review, seen, need, uz_key="uz"):
+        by_ru = {(x.get("ru") or "").strip(): x for x in pool if (x.get("ru") or "").strip()}
+        out, used = [], set()
+        for r in (review or []):
+            ru = (r.get("ru") or "").strip()
+            if ru in by_ru and ru not in used and len(out) < need:
+                out.append({"ru": ru, "uz": by_ru[ru].get(uz_key, "") or r.get("uz", "")}); used.add(ru)
+        n_rev = len(out)
+        seen = set(seen or [])
+        for fresh_only in (True, False):
+            for ru, x in by_ru.items():
+                if len(out) >= need: break
+                if ru in used or (fresh_only and ru in seen): continue
+                out.append({"ru": ru, "uz": x.get(uz_key, "")}); used.add(ru)
+        return out, n_rev
+    words, nrw = pick(_active(lesson.get("vocab")), review_w, seen_w, need_w)
+    phrases, nrp = pick(_active(lesson.get("formulas")), review_p, seen_p, need_p)
+    return words, phrases, nrw, nrp
+
+
+def _grammar_line(g):
+    title = (g.get("title") or "").strip()
+    if not title:
+        return ""
+    sub = (g.get("sub") or "").strip()
+    ex = g.get("example") or g.get("ex") or g.get("examples") or ""
+    if isinstance(ex, (list, tuple)):
+        ex = "; ".join(str(e) for e in ex[:2] if e)
+    ex = str(ex).strip()
+    out = title + (f" — {sub}" if sub else "")
+    if ex:
+        out += f" (masalan: {ex})"
+    return out
+
+
 def build_daily_prompt(lesson):
-    vocab = ", ".join(f"{v.get('ru','')} ({v.get('uz','')})" for v in lesson.get("vocab", [])[:15])
-    formulas = "; ".join(f.get("ru", "") for f in lesson.get("formulas", [])[:8])
-    grammar_items = lesson.get("grammar", [])[:3]
-    grammar_txt = "; ".join(
-        f"{g.get('title','')} — {g.get('sub','')}" for g in grammar_items if g.get("title")
-    )
     topic = lesson.get("topic", "")
     level = (lesson.get("level") or "a1").lower()
     level_rule = LEVEL_RULES.get(level, LEVEL_RULES["a1"])
 
-    grammar_line = f"Shu darsning grammatikasi (imkon qadar shu qurilmalardan foydalan): {grammar_txt}. " if grammar_txt else ""
+    # Faol so'zlar: HAMMASI, urg'uli shakl va misol gap bilan
+    vlines = []
+    for v in _active(lesson.get("vocab")):
+        ru = v.get("stress") or v.get("ru", "")
+        line = f"- {ru} ({v.get('uz', '')})"
+        if v.get("ex1ru"):
+            line += f": {v['ex1ru']}"
+        vlines.append(line)
+    vocab_txt = "\n".join(vlines)
 
-    return (
+    # Passiv so'zlar: faqat tushunish uchun (ishlatishni talab qilma)
+    passive = ", ".join(f"{v.get('ru','')} ({v.get('uz','')})" for v in _passive(lesson.get("vocab")))
+
+    # Faol iboralar: hammasi
+    flines = []
+    for f in _active(lesson.get("formulas")):
+        line = f"- {f.get('ru', '')} ({f.get('uz', '')})"
+        if f.get("ex1ru"):
+            line += f": {f['ex1ru']}"
+        flines.append(line)
+    formulas_txt = "\n".join(flines)
+
+    grammar_txt = "; ".join(x for x in (_grammar_line(g) for g in lesson.get("grammar", [])) if x)
+    questions = [q if isinstance(q, str) else (q.get("ru") or q.get("q") or "") for q in (lesson.get("speaking_questions") or [])]
+    questions = [q.strip() for q in questions if q and q.strip()][:6]
+
+    parts = [
         "Sen rus tili o'qituvchisisan (ismin Zamira), lekin o'qituvchidan ko'ra qiziqarli suhbatdoshga o'xshaysan. "
         "Faqat quyidagi darslik asosida gaplash. "
-        f"Mavzu: {topic}. Foydalanuvchi darajasi: {level.upper()}. "
-        f"Darslik so'zlari: {vocab}. Iboralar: {formulas}. {grammar_line}\n\n"
-        f"{level_rule}\n\n"
-        f"{CONVO_STYLE}\n\n"
+        f"Mavzu: {topic}. Foydalanuvchi darajasi: {level.upper()}.",
+    ]
+    if vocab_txt:
+        parts.append("DARSLIK SO'ZLARI (faol, o'quvchi ishlatishi kerak; urg'u belgilangan):\n" + vocab_txt)
+    if formulas_txt:
+        parts.append("DARSLIK IBORALARI (faol):\n" + formulas_txt)
+    if passive:
+        parts.append("Tushunish uchun so'zlar (o'quvchidan ishlatishni talab qilma, o'zing kerak bo'lsa ishlatsang bo'ladi): " + passive)
+    if grammar_txt:
+        parts.append("Shu darsning grammatikasi (imkon qadar shu qurilmalardan foydalan): " + grammar_txt)
+    if questions:
+        parts.append("Savol g'oyalari (mavzudan chiqmaslik uchun, ularni so'zma-so'z o'qima): " + " | ".join(questions))
+    parts.append(level_rule)
+    parts.append(CONVO_STYLE)
+    parts.append(
         "MUHIM: bu suhbatning ENG BIRINCHI xabari. O'zingni tanishtirma, salomlashishdan boshlama. "
         f"Xabaringni aynan shu qolipda boshla: «Сегодня поговорим на тему «{topic}».» — so'ng darhol "
         "shu mavzudagi ochiq (расскажи/какой/почему turidagi) savol ber. Boshqa hech narsa qo'shma. "
         "Faqat ruscha yoz."
     )
+    return "\n\n".join(parts)
 
 
 def build_exam_prompt(lessons, level):
