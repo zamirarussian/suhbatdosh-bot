@@ -575,13 +575,14 @@ async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
         set_mode(tid, "daily", level=level, day=day)
         clear_history(tid)
         lesson_system[tid] = build_daily_prompt(lesson)
+        daily_lessons[tid] = lesson
         # Bugungi maqsad: 5 so'z + 5 ibora — shu kunning HAQIQIY lug'atidan (AI o'ylab topmaydi)
         try:
             tkey = daily_topic_key(lesson, level, day)
             fixed = pick_daily_targets(
                 lesson,
-                get_review_items(tid, tkey, "word", 5), get_review_items(tid, tkey, "phrase", 5),
-                get_seen_ru(tid, "word", tkey), get_seen_ru(tid, "phrase", tkey))
+                get_review_items(tid, tkey, "word", DAILY_SET), get_review_items(tid, tkey, "phrase", DAILY_SET),
+                get_seen_ru(tid, "word", tkey, 500), get_seen_ru(tid, "phrase", tkey, 500), DAILY_SET, DAILY_SET)
             if fixed[0] or fixed[1]:
                 await setup_targets(update.message, tid, tkey, "", level.upper(), fixed=fixed, tail=False)
         except Exception as e:
@@ -681,7 +682,7 @@ def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     return words, phrases
 
 
-async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True):
+async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True, heading=None):
     """Suhbat boshida 5 so'z + 5 iborani tanlaydi, foydalanuvchiga ko'rsatadi va AI ko'rsatmasiga qo'shadi.
     fixed=(words, phrases, n_review_w, n_review_p) berilsa — AI o'ylab topmaydi (kunlik dars lug'atidan).
     Xato bo'lsa jimgina o'tkazib yuboriladi (suhbat baribir boshlanadi)."""
@@ -701,12 +702,12 @@ async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True)
             return
         words, phrases = rev_w + new_w, rev_p + new_p
     set_targets(uid, title, level, words, phrases)
-    lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM) + (
+    lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM).split("\n\nЦЕЛЬ УРОКА")[0] + (
         "\n\nЦЕЛЬ УРОКА: ученик должен употребить в речи эти слова: "
         + ", ".join(w["ru"] for w in words) + "; и эти фразы: " + "; ".join(p["ru"] for p in phrases) + ". "
         "Не перечисляй и не диктуй их. Веди разговор так, чтобы ученик естественно их использовал: "
         "задавай вопросы, на которые эти слова и фразы — удобный ответ. Сам тоже используй их в своих репликах.")
-    lines = ["🎯 *Bugungi maqsad:* suhbatda shularni ishlating\n", "📌 *So'zlar*"]
+    lines = [(heading or "🎯 *Bugungi maqsad:* suhbatda shularni ishlating") + "\n", "📌 *So'zlar*"]
     lines += [f"{i}. {w['ru']} — {w['uz']}" + (" 🔁" if i <= len(rev_w) else "") for i, w in enumerate(words, 1)]
     lines += ["", "💬 *Iboralar*"]
     lines += [f"{i}. {p['ru']} — {p['uz']}" + (" 🔁" if i <= len(rev_p) else "") for i, p in enumerate(phrases, 1)]
@@ -767,7 +768,10 @@ async def finish_session(message, uid):
     t = get_targets(uid)
     if not t:
         return False
-    user_msgs = [m["content"] for m in get_history(uid, 60) if m["role"] == "user"]
+    user_msgs = [m["content"] for m in get_history(uid, 80) if m["role"] == "user"]
+    _u = get_user(uid)
+    if _u and _u["mode"] == "daily" and t.get("turns"):
+        user_msgs = user_msgs[-max(1, t["turns"]):]   # faqat joriy to'plam davridagi javoblar
     if not user_msgs:
         await message.reply_text("Siz hali gapirmadingiz. Avval bir-ikki gap yozing yoki ovoz yuboring 🙂")
         return True
@@ -789,7 +793,7 @@ async def finish_session(message, uid):
     add_target_result(uid, t["topic"], nw, len(wu), np_, len(pu))
     record_items(uid, t["topic"], "word", t["words"], wu)
     record_items(uid, t["topic"], "phrase", t["phrases"], pu)
-    clear_targets(uid); clear_history(uid); clear_mode(uid); lesson_system.pop(uid, None)
+    clear_targets(uid); clear_history(uid); clear_mode(uid); lesson_system.pop(uid, None); daily_lessons.pop(uid, None)
     lines += ["", "📖 Barcha o'rganganlaringiz: /lugat"]
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Yana mashq", callback_data="menu:back")]])
     try:
@@ -842,6 +846,40 @@ async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"*Suhbat yakuni:*\n\n{score}", parse_mode="Markdown")
 
 
+DAILY_SET = 10            # kunlik darsda bir to'plamdagi so'z va ibora soni
+daily_lessons = {}        # tid -> joriy kunlik dars (xotirada; qayta ishga tushsa ilovadan qayta olinadi)
+
+
+async def _daily_lesson(tid):
+    l = daily_lessons.get(tid)
+    if l:
+        return l
+    u = get_user(tid)
+    if u and u["mode"] == "daily" and u["cur_level"] and u["cur_day"]:
+        l = await asyncio.to_thread(get_lesson, u["cur_level"], u["cur_day"])
+        if l:
+            daily_lessons[tid] = l
+        return l
+    return None
+
+
+async def _next_daily_set(tid, cur):
+    """Keyingi 10+10: shu kun lug'atidan hali ko'rilmagan (joriy to'plamni ham hisobga olib). Qolmasa — None."""
+    lesson = await _daily_lesson(tid)
+    u = get_user(tid)
+    if not lesson or not u:
+        return None
+    key = daily_topic_key(lesson, u["cur_level"], u["cur_day"])
+    seen_w = set(get_seen_ru(tid, "word", key, 500)) | {w["ru"] for w in cur["words"]}
+    seen_p = set(get_seen_ru(tid, "phrase", key, 500)) | {p["ru"] for p in cur["phrases"]}
+    words, phrases, _, _ = pick_daily_targets(lesson, [], [], seen_w, seen_p, DAILY_SET, DAILY_SET)
+    words = [w for w in words if w["ru"] not in seen_w]
+    phrases = [p for p in phrases if p["ru"] not in seen_p]
+    if not words and not phrases:
+        return None
+    return words, phrases
+
+
 async def _process_turn(update, tid, text):
     """Matn yoki ovozdan kelgan xabarni mode (free/daily/exam) ga qarab yuritadi."""
     u = get_user(tid)
@@ -882,8 +920,20 @@ async def _process_turn(update, tid, text):
     ]]
     if mode in ("free", "topic", "daily") and get_targets(tid):
         n = inc_target_turn(tid)
-        if n >= (4 if mode == "daily" else 3):
+        ready, more = False, None
+        if mode == "daily":
+            # Maqsadning 80% i ishlatilgan (yoki suhbat uzayib ketgan) bo'lsa — "Davom etish" taklif qilinadi
+            cur = get_targets(tid)
+            um = [m["content"] for m in get_history(tid, 80) if m["role"] == "user"][-n:]
+            wu, pu = _local_judge(" ".join(um), cur["words"], cur["phrases"])
+            tot, got = len(wu) + len(pu), sum(wu) + sum(pu)
+            ready = bool(tot) and (got >= tot * 0.8 or n >= 8)
+            if ready:
+                more = await _next_daily_set(tid, cur)
+        if n >= (4 if mode == "daily" else 3) or ready:
             rows.append([InlineKeyboardButton("🏁 Yakunlash va natija", callback_data="fin:1")])
+        if more:
+            rows.append([InlineKeyboardButton(f"➡️ Davom etish (keyingi {DAILY_SET}+{DAILY_SET})", callback_data="cont:1")])
     kb = InlineKeyboardMarkup(rows)
     ok = await send_voice(update, reply, reply_markup=kb)
     if not ok:
@@ -974,6 +1024,32 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("🎟 Promokodni yozing 👇")
         else:
             await send_menu(q.message)
+    elif d.startswith("cont:"):
+        t = get_targets(uid)
+        u = get_user(uid)
+        if not t or not u or u["mode"] != "daily":
+            await q.message.reply_text("Faol suhbat yo'q. /menu")
+            return
+        nxt = await _next_daily_set(uid, t)
+        if not nxt:
+            await q.message.reply_text("Bugungi lug'at tugadi 🎉 Natijani ko'rish uchun «🏁 Yakunlash» ni bosing.")
+            return
+        um = "\n".join([m["content"] for m in get_history(uid, 80) if m["role"] == "user"][-max(1, t["turns"]):])
+        await q.message.reply_text("📊 Natijani hisoblayapman...")
+        try:
+            wu, pu = await asyncio.to_thread(_judge_targets_sync, um, t["words"], t["phrases"])
+        except Exception as e:
+            logger.error(f"cont judge: {e}")
+            wu, pu = _local_judge(um, t["words"], t["phrases"])
+        add_target_result(uid, t["topic"], sum(wu), len(wu), sum(pu), len(pu))
+        record_items(uid, t["topic"], "word", t["words"], wu)
+        record_items(uid, t["topic"], "phrase", t["phrases"], pu)
+        await q.message.reply_text(f"✅ Shu to'plam: so'zlar {sum(wu)}/{len(wu)}, iboralar {sum(pu)}/{len(pu)}")
+        await setup_targets(q.message, uid, t["topic"], "", t["level"], fixed=(nxt[0], nxt[1], 0, 0), tail=False,
+                            heading="➡️ *Keyingi to'plam:* shularni ishlating")
+        await context.bot.send_chat_action(q.message.chat_id, "typing")
+        await _process_turn(_FauxUpdate(q.message), uid,
+                            "Продолжаем. Задай следующий вопрос так, чтобы я мог использовать новые слова.")
     elif d.startswith("fin:"):
         if not await finish_session(q.message, uid):
             await q.message.reply_text("Faol suhbat yo'q. /menu")
