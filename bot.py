@@ -702,17 +702,44 @@ async def setup_targets(message, uid, title, desc, level):
         await message.reply_text("\n".join(lines).replace("*", ""))
 
 
+def _stem(w):
+    """So'zning o'zagi (qo'shimchalarni hisobga olmaslik uchun): 'работать' -> 'рабо'."""
+    w = w.lower().replace("ё", "е")
+    return w if len(w) <= 4 else w[:max(4, len(w) - 3)]
+
+
+def _local_judge(user_text, words, phrases):
+    """Zaxira tekshiruv (AI ishlamay qolsa): so'z o'zagi uchraganini oddiy qidirish bilan topadi."""
+    import re
+    toks = re.findall(r"[а-яёa-z]+", user_text.lower().replace("ё", "е"))
+    def used(item):
+        parts = [x for x in re.findall(r"[а-яёa-z]+", item.lower().replace("ё", "е")) if len(x) > 2] or \
+                re.findall(r"[а-яёa-z]+", item.lower().replace("ё", "е"))
+        return bool(parts) and all(any(t.startswith(_stem(x)) for t in toks) for x in parts)
+    return [used(w["ru"]) for w in words], [used(p["ru"]) for p in phrases]
+
+
 def _judge_targets_sync(user_text, words, phrases):
     sys = ("Ты проверяешь, использовал ли ученик заданные слова и фразы в своих репликах. "
            "Учитывай изменения формы (падеж, число, время). Ошибки грамматики допустимы, если слово или фраза узнаваемы. "
            'Верни СТРОГО JSON: {"words":[true/false,...],"phrases":[true/false,...]} — по одному значению на каждый пункт, в том же порядке.')
+    user_text = user_text[-6000:]   # juda uzun suhbatda so'rov hajmini cheklash
     usr = ("Реплики ученика:\n" + user_text + "\n\nСлова:\n" + "\n".join(f"{i}. {w['ru']}" for i, w in enumerate(words, 1))
            + "\n\nФразы:\n" + "\n".join(f"{i}. {p['ru']}" for i, p in enumerate(phrases, 1)))
-    data = _parse_json_obj(_groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}], max_tokens=300))
     def fit(arr, n):
         arr = [bool(x) for x in (arr or [])][:n]
         return arr + [False] * (n - len(arr))
-    return fit(data.get("words"), len(words)), fit(data.get("phrases"), len(phrases))
+    # gpt-oss "reasoning" model: avval o'ylaydi, keyin javob yozadi. Avval max_tokens=300 edi —
+    # o'ylashga yetmay, javob bo'sh yoki chala JSON qaytardi -> foydalanuvchi "band bo'lib turibman" ko'rardi.
+    for attempt in range(2):
+        try:
+            raw = _groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}], max_tokens=2000)
+            data = _parse_json_obj(raw)
+            return fit(data.get("words"), len(words)), fit(data.get("phrases"), len(phrases))
+        except Exception as e:
+            logger.error(f"[FINISH AI XATO] urinish {attempt + 1}: {e}")
+    logger.warning("[FINISH ZAXIRA] AI ishlamadi, natija oddiy qidiruv bilan hisoblandi")
+    return _local_judge(user_text, words, phrases)
 
 
 async def finish_session(message, uid):
