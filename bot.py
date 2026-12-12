@@ -562,18 +562,30 @@ async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await begin_free(update.message, context, tid, parts[1])
         return
 
+    # Ilovadagi dars tugmasi uchun qisqa havola: dars_4 (A1), dars_a1_4, dars_b1_4 -> d_a1_4 bilan bir xil
+    if parts and parts[0].lower() == "dars":
+        if len(parts) == 2:
+            parts = ["d", "a1", parts[1]]
+        elif len(parts) == 3:
+            parts = ["d", parts[1], parts[2]]
+
     if len(parts) == 3 and parts[0] in ("d", "ex") and not parts[2].isdigit():
         await send_menu(update.message)
         return
 
     if len(parts) == 3 and parts[0] == "d":
-        level, day = parts[1], int(parts[2])
+        level, day = parts[1].lower(), int(parts[2])
         lesson = get_lesson(level, day)
         if not lesson:
             await update.message.reply_text("Hozircha bu dars tayyor emas 😔 Birozdan keyin urinib ko'ring.")
             return
         set_mode(tid, "daily", level=level, day=day)
         lesson_system[tid] = build_daily_prompt(lesson)
+        # Darsning o'z lug'ati va iboralaridan 5+5 maqsad: suhbat oxirida "3/5" natija chiqadi
+        topic_name = lesson.get("topic") or f"{day}-dars"
+        await setup_targets(update.message, tid, topic_name, topic_name, level.upper(),
+                            pool_words=lesson.get("vocab"), pool_phrases=lesson.get("formulas"),
+                            footer="Boshlash uchun «🚀 Ketdik!» tugmasini bosing. Tugatish: /finish")
         tpl = gs("daily_start_text") or "Salom! Bugun «{topic}» mavzusida gaplashamiz. Tayyormisiz?"
         text = tpl.replace("{topic}", lesson.get("topic", ""))
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Ketdik!", callback_data=f"godaily:{tid}")]])
@@ -655,7 +667,7 @@ def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     usr = f"Тема: {title}. Описание: {desc}"
     if avoid:
         usr += "\nНе используй эти слова и фразы, они уже были: " + "; ".join(avoid[:80])
-    raw = _groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}], max_tokens=700)
+    raw = _groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}], max_tokens=2000)
     data = _parse_json_obj(raw)
     def clean(items):
         out = []
@@ -669,19 +681,43 @@ def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     return words, phrases
 
 
-async def setup_targets(message, uid, title, desc, level):
+def _pick_from_pool(pool, avoid, need, taken):
+    """Darslik ro'yxatidan avval hali ko'rilmagan, keyin qolganlarini oladi."""
+    avoid_l = {a.lower() for a in avoid}
+    taken_l = {t["ru"].lower() for t in taken}
+    items = []
+    for it in pool or []:
+        ru = str(it.get("ru", "")).strip(); uz = str(it.get("uz", "")).strip()
+        if ru and ru.lower() not in taken_l and ru.lower() not in {x["ru"].lower() for x in items}:
+            items.append({"ru": ru, "uz": uz})
+    fresh = [i for i in items if i["ru"].lower() not in avoid_l]
+    seen = [i for i in items if i["ru"].lower() in avoid_l]
+    return (fresh + seen)[:max(0, need)]
+
+
+async def setup_targets(message, uid, title, desc, level, pool_words=None, pool_phrases=None,
+                        footer="Tayyor bo'lsangiz, ovoz yuboring yoki yozing. Tugatish: /finish"):
     """Suhbat boshida 5 so'z + 5 iborani tanlaydi, foydalanuvchiga ko'rsatadi va AI ko'rsatmasiga qo'shadi.
+    pool_words/pool_phrases berilsa (ilovadagi dars lug'ati), avval shulardan olinadi.
     Xato bo'lsa jimgina o'tkazib yuboriladi (suhbat baribir boshlanadi)."""
     clear_targets(uid)
     # Oldin ishlatilmagan (❌) so'z/iboralar shu mavzuga qaytsin, qolgani yangi bo'lsin
     rev_w = get_review_items(uid, title, "word", 2)
     rev_p = get_review_items(uid, title, "phrase", 2)
     avoid = get_seen_ru(uid, "word", title) + get_seen_ru(uid, "phrase", title)
-    try:
-        new_w, new_p = await asyncio.to_thread(_gen_targets_sync, title, desc, level, 5 - len(rev_w), 5 - len(rev_p), avoid)
-    except Exception as e:
-        logger.error(f"setup_targets: {e}")
-        return
+    new_w = _pick_from_pool(pool_words, avoid, 5 - len(rev_w), rev_w)
+    new_p = _pick_from_pool(pool_phrases, avoid, 5 - len(rev_p), rev_p)
+    need_w, need_p = 5 - len(rev_w) - len(new_w), 5 - len(rev_p) - len(new_p)
+    if need_w > 0 or need_p > 0:
+        try:
+            gen_w, gen_p = await asyncio.to_thread(
+                _gen_targets_sync, title, desc, level, need_w, need_p,
+                avoid + [x["ru"] for x in new_w + new_p])
+            new_w, new_p = new_w + gen_w, new_p + gen_p
+        except Exception as e:
+            logger.error(f"setup_targets: {e}")
+            if not (new_w or new_p):
+                return
     words, phrases = rev_w + new_w, rev_p + new_p
     set_targets(uid, title, level, words, phrases)
     lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM) + (
@@ -695,7 +731,8 @@ async def setup_targets(message, uid, title, desc, level):
     lines += [f"{i}. {p['ru']} — {p['uz']}" + (" 🔁" if i <= len(rev_p) else "") for i, p in enumerate(phrases, 1)]
     if rev_w or rev_p:
         lines += ["", "🔁 — oldingi safar ishlatilmagan, qayta urinib ko'ring"]
-    lines += ["", "Tayyor bo'lsangiz, ovoz yuboring yoki yozing. Tugatish: /finish"]
+    if footer:
+        lines += ["", footer]
     try:
         await message.reply_text("\n".join(lines), parse_mode="Markdown")
     except Exception:
@@ -860,7 +897,7 @@ async def _process_turn(update, tid, text):
         InlineKeyboardButton("📝 Matnni ko'rish", callback_data=f"txt:{tid}"),
         InlineKeyboardButton("✅ Xatolar", callback_data=f"err:{tid}")
     ]]
-    if mode in ("free", "topic") and get_targets(tid):
+    if mode in ("free", "topic", "daily") and get_targets(tid):
         n = inc_target_turn(tid)
         if n >= 3:
             rows.append([InlineKeyboardButton("🏁 Yakunlash va natija", callback_data="fin:1")])
