@@ -26,6 +26,28 @@ def get_lesson(level, day):
         return None
 
 
+def get_lesson_filled(level, day):
+    """Takror kunlari (ilova hozircha bo'sh lug'at qaytaradi) uchun: lug'at bo'sh bo'lsa, oldingi kunlarning
+    (eng yaqin dars kunining) lug'ati, iboralari va grammatikasi olinadi. Ilova tuzalgach bu o'z-o'zidan o'tkazib yuboriladi."""
+    lesson = get_lesson(level, day)
+    if not lesson:
+        return None
+    if lesson.get("vocab") or lesson.get("formulas"):
+        return lesson
+    for d in range(int(day) - 1, max(0, int(day) - 4), -1):
+        src = get_lesson(level, d)
+        if src and (src.get("vocab") or src.get("formulas")):
+            lesson = dict(lesson)
+            for k in ("vocab", "formulas", "grammar"):
+                if not lesson.get(k):
+                    lesson[k] = src.get(k, [])
+            lesson["vocab_review"] = True
+            lesson["vocab_source_day"] = d
+            logger.info(f"get_lesson_filled: {level} {day}-kun lug'ati {d}-kundan olindi")
+            break
+    return lesson
+
+
 def get_week_lessons(level, week):
     start = (week - 1) * 7 + 1
     lessons = []

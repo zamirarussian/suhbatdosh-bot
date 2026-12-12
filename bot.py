@@ -20,7 +20,7 @@ from database import (
     record_items, get_review_items, get_seen_ru, get_learned_summary,
     redeem_promo,
 )
-from lesson_api import get_lesson, get_week_lessons, build_daily_prompt, build_exam_prompt, pick_daily_targets, daily_topic_key
+from lesson_api import get_lesson, get_lesson_filled, get_week_lessons, build_daily_prompt, build_exam_prompt, pick_daily_targets, daily_topic_key
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -568,7 +568,7 @@ async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if len(parts) == 3 and parts[0] == "d":
         level, day = parts[1], int(parts[2])
-        lesson = get_lesson(level, day)
+        lesson = await asyncio.to_thread(get_lesson_filled, level, day)
         if not lesson:
             await update.message.reply_text("Hozircha bu dars tayyor emas 😔 Birozdan keyin urinib ko'ring.")
             return
