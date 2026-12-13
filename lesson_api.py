@@ -26,25 +26,46 @@ def get_lesson(level, day):
         return None
 
 
+def _take_slice(items, k, parts=3):
+    """Ro'yxatni aylanma tartibda 3 ga bo'lib, k-qismini qaytaradi (faol/passiv aralashmasi har qismga teng tushadi)."""
+    act = [x for x in items if not x.get("passive")]
+    pas = [x for x in items if x.get("passive")]
+    out = act[k::parts] + pas[k::parts]
+    return [dict(x, passive=False) for x in out]   # kunlik suhbatda hammasi faol maqsad
+
+
 def get_lesson_filled(level, day):
-    """Takror kunlari (ilova hozircha bo'sh lug'at qaytaradi) uchun: lug'at bo'sh bo'lsa, oldingi kunlarning
-    (eng yaqin dars kunining) lug'ati, iboralari va grammatikasi olinadi. Ilova tuzalgach bu o'z-o'zidan o'tkazib yuboriladi."""
+    """Har kuni boshqa lug'at. Ilovada 7 kunlik sikl: 1-kun va 4-kun — dars kunlari (lug'at shu yerda),
+    2-3 va 5-6 — takror kunlari (o'sha dars kunining lug'ati). Bot esa dars kunining lug'atini 3 ga bo'ladi:
+    1-kun 1-qismi, 2-kun 2-qismi, 3-kun 3-qismi (4-5-6 ham shunday). Shunda har kuni yangi so'z va ibora chiqadi."""
     lesson = get_lesson(level, day)
     if not lesson:
         return None
-    if lesson.get("vocab") or lesson.get("formulas"):
+    try:
+        n = int(day)
+    except (TypeError, ValueError):
         return lesson
-    for d in range(int(day) - 1, max(0, int(day) - 4), -1):
-        src = get_lesson(level, d)
-        if src and (src.get("vocab") or src.get("formulas")):
-            lesson = dict(lesson)
-            for k in ("vocab", "formulas", "grammar"):
-                if not lesson.get(k):
-                    lesson[k] = src.get(k, [])
-            lesson["vocab_review"] = True
-            lesson["vocab_source_day"] = d
-            logger.info(f"get_lesson_filled: {level} {day}-kun lug'ati {d}-kundan olindi")
-            break
+    p = (n - 1) % 7 + 1
+    if p == 7:
+        return lesson                                  # imtihon kuni
+    base = n - p + 1 if p <= 3 else n - p + 4          # dars kuni
+    k = (p - 1) % 3                                    # 0, 1, 2
+    src = lesson if (n == base and (lesson.get("vocab") or lesson.get("formulas"))) else None
+    if src is None:
+        src = get_lesson(level, base) if n != base else lesson
+    if not src or not (src.get("vocab") or src.get("formulas")):
+        return lesson
+    lesson = dict(lesson)
+    vocab = src.get("vocab") or []
+    forms = src.get("formulas") or []
+    lesson["vocab"] = _take_slice(vocab, k) if len(vocab) >= 6 else vocab
+    lesson["formulas"] = _take_slice(forms, k) if len(forms) >= 6 else forms
+    if not lesson.get("grammar"):
+        lesson["grammar"] = src.get("grammar", [])
+    lesson["vocab_source_day"] = base
+    lesson["vocab_slice"] = k + 1
+    logger.info(f"get_lesson_filled: {level} {n}-kun -> {base}-kun lug'atining {k + 1}/3 qismi "
+                f"({len(lesson['vocab'])} so'z, {len(lesson['formulas'])} ibora)")
     return lesson
 
 
