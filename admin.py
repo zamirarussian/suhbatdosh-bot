@@ -74,6 +74,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 <a href="/admin" class="n {%dash%}"><i class="ti ti-chart-bar"></i> Dashboard</a>
 <a href="/admin/chats" class="n {%chats%}"><i class="ti ti-messages"></i> Suhbatlar</a>
 <a href="/admin/users" class="n {%users%}"><i class="ti ti-users"></i> Foydalanuvchilar</a>
+<a href="/admin/bulk" class="n {%bulk%}"><i class="ti ti-gift"></i> Ommaviy Premium</a>
 <a href="/admin/stats" class="n {%stats%}"><i class="ti ti-message-2"></i> AI Statistika</a>
 <a href="/admin/streak" class="n {%streak%}"><i class="ti ti-flame"></i> Streak xabarlari</a>
 <a href="/admin/topics" class="n {%topics%}"><i class="ti ti-books"></i> Mavzular</a>
@@ -86,7 +87,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 
 def pg(content, active=""):
     h = S.replace("{{CONTENT}}", content)
-    for k in ["dash","users","stats","streak","topics","bc","sett","promo","chats"]:
+    for k in ["dash","users","stats","streak","topics","bc","sett","promo","chats","bulk"]:
         h = h.replace("{%"+k+"%}", "on" if k==active else "")
     return h
 
@@ -873,6 +874,60 @@ _ST = {"premium": ("Premium", "#12915a"), "trial": ("Sinov", "#b45f06"), "expire
 def _initials(name):
     p = [x for x in (name or "").replace("@", " ").split() if x]
     return ((p[0][0] + (p[1][0] if len(p) > 1 else "")) if p else "?").upper()
+
+
+@app.route("/admin/bulk", methods=["GET", "POST"])
+@lr
+def bulk_premium():
+    """Ko'p foydalanuvchiga bir yo'la Premium berish: Telegram ID larni qo'yasiz, kunni tanlaysiz."""
+    import re
+    report = ""
+    ids_txt = ""
+    days = 60
+    if request.method == "POST":
+        ids_txt = request.form.get("ids", "")
+        try:
+            days = max(1, min(3650, int(request.form.get("days") or 60)))
+        except ValueError:
+            days = 60
+        notify = request.form.get("notify") == "1"
+        ids = []
+        for x in re.findall(r"\d{5,}", ids_txt):
+            v = int(x)
+            if v not in ids:
+                ids.append(v)
+        done, created, failed, sent = 0, 0, [], 0
+        for tid in ids:
+            try:
+                if not get_user(tid):
+                    from database import create_user
+                    create_user(tid, "", "")
+                    created += 1
+                grant_access(tid, "premium_dated", days)
+                done += 1
+                if notify:
+                    tg("sendMessage", chat_id=tid, text=f"🎁 Sizga {days} kunlik Premium ochildi! Suhbatdosh bilan istagancha gaplashing.")
+                    sent += 1
+            except Exception as e:
+                failed.append(f"{tid}: {e}")
+        report = (f'<div class="al" style="background:#e6f7ee;color:#12693f">✅ {done} ta foydalanuvchiga {days} kunlik Premium berildi '
+                  f'(shundan {created} tasi hali botga kirmagan, ular uchun yozuv yaratildi).'
+                  + (f' Xabar yuborishga urinildi: {sent}.' if notify else '') + '</div>')
+        if failed:
+            report += '<div class="al">❌ Xato: ' + _h.escape("; ".join(failed)) + '</div>'
+    content = f"""<h2 style="margin:0 0 6px">🎁 Ommaviy Premium</h2>
+    <p class="muted" style="margin:0 0 16px">Telegram ID larni ro'yxat qilib qo'ying (har qatorda bittadan yoki aralash matn ham bo'ladi, raqamlarning o'zi olinadi).</p>
+    {report}
+    <form method="POST" class="card" style="max-width:640px"><div class="cb">
+      <label class="muted">Telegram ID lar</label>
+      <textarea name="ids" rows="14" placeholder="8552412181&#10;7351306579&#10;..." style="width:100%;box-sizing:border-box">{_h.escape(ids_txt)}</textarea>
+      <div style="display:flex;gap:14px;align-items:center;margin-top:12px;flex-wrap:wrap">
+        <label class="muted">Necha kun:</label><input name="days" type="number" value="{days}" min="1" style="width:90px">
+        <label style="font-size:13px"><input type="checkbox" name="notify" value="1"> Foydalanuvchiga xabar yuborish</label>
+      </div>
+      <button class="btn bp" style="margin-top:14px" onclick="return confirm('Premium berilsinmi?')">Premium berish</button>
+    </div></form>"""
+    return pg(content, "bulk")
 
 
 @app.route("/admin/chats")
