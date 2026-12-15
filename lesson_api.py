@@ -69,6 +69,76 @@ def get_lesson_filled(level, day):
     return lesson
 
 
+# ===== Bot mavzulari uchun ilova darsi (Mavzu tanlash) =====
+import re as _re
+import time as _time
+from concurrent.futures import ThreadPoolExecutor
+
+_lesson_cache = {}          # (level, day) -> (vaqt, dars)
+_LESSON_TTL = 30 * 60       # 30 daqiqa: ilovada dars tahrirlansa ham tez yangilanadi
+
+
+def get_lesson_cached(level, day):
+    """Mavzu suhbatlari uchun: bir xil darsni har safar 45 soniyagacha kutmaslik uchun xotirada saqlaydi."""
+    key = (str(level).lower(), int(day))
+    hit = _lesson_cache.get(key)
+    if hit and _time.time() - hit[0] < _LESSON_TTL:
+        return hit[1]
+    lesson = get_lesson(*key)
+    if lesson:
+        _lesson_cache[key] = (_time.time(), lesson)
+    return lesson
+
+
+def topic_level(title, default="A1"):
+    """'A1 · Oila' -> 'A1'; prefiks bo'lmasa — default."""
+    t = (title or "")[:2].upper()
+    return t if t in ("A1", "B1") else default
+
+
+def get_topic_lesson(topic):
+    """Bot mavzusiga bog'langan ilova darsi (topics.lesson_day). Bog'lanmagan yoki lug'ati bo'sh bo'lsa None."""
+    day = topic.get("lesson_day") if hasattr(topic, "get") else None
+    if not day:
+        return None
+    lesson = get_lesson_cached(topic_level(topic.get("title")).lower(), day)
+    if not lesson or not (_active(lesson.get("vocab")) or _active(lesson.get("formulas"))):
+        return None
+    return lesson
+
+
+def lesson_day_numbers(max_day=126):
+    """Ilovadagi 7 kunlik siklda DARS kunlari (lug'at shu kunlarda): 1, 4, 8, 11, 15, 18, ..."""
+    return [d for d in range(1, max_day + 1) if (d - 1) % 7 + 1 in (1, 4)]
+
+
+def scan_lesson_titles(level, max_day=126):
+    """Ilovadan barcha dars kunlarining nomini oladi: {kun: nom}. Parallel, 6 tadan."""
+    days = lesson_day_numbers(max_day)
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        res = list(ex.map(lambda d: (d, get_lesson(level.lower(), d)), days))
+    out = {}
+    for d, l in res:
+        if l and (l.get("vocab") or l.get("formulas")):
+            out[d] = (l.get("topic") or "").strip()
+    return out
+
+
+def _stems(text):
+    return {w[:5] for w in _re.findall(r"[а-яё]+", (text or "").lower().replace("ё", "е")) if len(w) >= 4}
+
+
+def match_topic_day(description, titles):
+    """Bot mavzusi tavsifini (ruscha) ilova dars nomlari bilan solishtirib, eng mos kunni qaytaradi (yoki None)."""
+    want = _stems(description)
+    best, best_score = None, 0
+    for d, t in sorted(titles.items()):
+        sc = len(want & _stems(t))
+        if sc > best_score:
+            best, best_score = d, sc
+    return best
+
+
 def get_week_lessons(level, week):
     start = (week - 1) * 7 + 1
     lessons = []

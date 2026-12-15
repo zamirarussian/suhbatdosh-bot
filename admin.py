@@ -9,7 +9,7 @@ from database import (
     effective_daily_limit, grant_access, set_exam_limit, effective_exam_limit,
     delete_user, get_monthly_stats, get_available_months,
     dash_stats, chat_overview, get_chat, user_card, attention_stats, retention_stats,
-    create_promo, list_promos, toggle_promo, delete_promo, promo_participants, norm_code,
+    create_promo, list_promos, toggle_promo, delete_promo, promo_participants, norm_code, NO_ACCESS_TEXT,
 )
 
 app = Flask(__name__)
@@ -587,15 +587,17 @@ def streak():
 @app.route("/admin/topics", methods=["GET","POST"])
 @lr
 def topics():
+    from lesson_api import scan_lesson_titles, match_topic_day, topic_level
     c = db()
     msg = ""
+    report = ""
     if request.method == "POST":
-        act = request.form.get("action")
+        act = request.form.get("action", "")
         if act == "update":
-            for i,(tid,t,d) in enumerate(zip(request.form.getlist("id[]"),
-                                              request.form.getlist("t[]"),
-                                              request.form.getlist("d[]"))):
-                c.execute("UPDATE topics SET title=?,description=?,ord=? WHERE id=?", (t,d,i+1,tid))
+            for i, (tid, t, d, ld) in enumerate(zip(request.form.getlist("id[]"), request.form.getlist("t[]"),
+                                                    request.form.getlist("d[]"), request.form.getlist("ld[]"))):
+                ld = int(ld) if ld.strip().isdigit() and int(ld) > 0 else None
+                c.execute("UPDATE topics SET title=?,description=?,ord=?,lesson_day=? WHERE id=?", (t, d, i + 1, ld, tid))
             c.commit(); msg = '<div class="al">✅ Saqlandi!</div>'
         elif act == "add":
             t = request.form.get("nt","")
@@ -604,23 +606,56 @@ def topics():
                 mo = c.execute("SELECT MAX(ord) as m FROM topics").fetchone()["m"] or 0
                 c.execute("INSERT INTO topics (title,description,ord) VALUES (?,?,?)", (t,d,mo+1))
                 c.commit()
-        elif act == "del":
-            c.execute("DELETE FROM topics WHERE id=?", (request.form.get("did"),)); c.commit()
+        elif act.startswith("del:"):
+            c.execute("DELETE FROM topics WHERE id=?", (act[4:],)); c.commit()
+        elif act == "autolink":
+            # Ilovadan dars nomlarini olib, kun yozilmagan mavzularni eng mos dars kuniga bog'laydi
+            titles = {lv: scan_lesson_titles(lv) for lv in ("A1", "B1")}
+            if not titles["A1"] and not titles["B1"]:
+                msg = '<div class="al" style="background:#fde8e8;color:#b91c1c">❌ Ilovadan darslar olinmadi (ILOVA_URL / BOT_API_SECRET ni tekshiring)</div>'
+            else:
+                lines = []
+                for r in c.execute("SELECT * FROM topics WHERE lesson_day IS NULL ORDER BY ord").fetchall():
+                    lv = topic_level(r["title"])
+                    day = match_topic_day(f"{r['description'] or ''} {r['title']}", titles.get(lv, {}))
+                    if day:
+                        c.execute("UPDATE topics SET lesson_day=? WHERE id=?", (day, r["id"]))
+                        lines.append(f"<tr><td>{_h.escape(r['title'])}</td><td>{lv} · {day}-kun</td>"
+                                     f"<td>{_h.escape(titles[lv][day])}</td></tr>")
+                    else:
+                        lines.append(f"<tr><td>{_h.escape(r['title'])}</td><td style='color:#b45f06'>topilmadi</td><td></td></tr>")
+                c.commit()
+                allt = "".join(f"<tr><td>{lv} · {d}-kun</td><td>{_h.escape(t)}</td></tr>"
+                               for lv in ("A1", "B1") for d, t in sorted(titles[lv].items()))
+                msg = (f'<div class="al">✅ Ilovadan {len(titles["A1"])} ta A1 va {len(titles["B1"])} ta B1 darsi topildi. '
+                       'Natijani tekshiring, noto\'g\'ri bo\'lsa kunni qo\'lda o\'zgartirib «Saqlash» ni bosing.</div>')
+                report = (f'<div class="card"><div class="ch">Avto-bog\'lash natijasi</div><div class="cb">'
+                          f'<table><thead><tr><th>Mavzu</th><th>Bog\'landi</th><th>Ilovadagi dars nomi</th></tr></thead>'
+                          f'<tbody>{"".join(lines) or "<tr><td>Hamma mavzuda kun allaqachon yozilgan</td></tr>"}</tbody></table>'
+                          f'<details style="margin-top:12px"><summary>Ilovadagi barcha dars kunlari</summary>'
+                          f'<table>{allt}</table></details></div></div>')
     rows = c.execute("SELECT * FROM topics ORDER BY ord").fetchall()
     c.close()
     rh = ""
     for r in rows:
+        ld = r["lesson_day"] or ""
         rh += f"""<tr><input type="hidden" name="id[]" value="{r['id']}">
         <td style="color:#7a8398;width:30px">{r['ord']}</td>
-        <td><input name="t[]" value="{r['title']}" style="font-size:12px"></td>
-        <td><input name="d[]" value="{r['description'] or ''}" style="font-size:12px"></td>
-        <td><form method="POST"><input type="hidden" name="action" value="del"><input type="hidden" name="did" value="{r['id']}">
-        <button type="submit" class="btn bs" style="background:#e42a3b;color:#fff">O'ch</button></form></td></tr>"""
-    content = f"""<div class="tt">Mavzular</div>{msg}
+        <td><input name="t[]" value="{_h.escape(r['title'] or '')}" style="font-size:12px"></td>
+        <td><input name="d[]" value="{_h.escape(r['description'] or '')}" style="font-size:12px"></td>
+        <td style="width:90px"><input name="ld[]" value="{ld}" placeholder="AI" style="font-size:12px;width:70px"></td>
+        <td><button type="submit" name="action" value="del:{r['id']}" class="btn bs" style="background:#e42a3b;color:#fff"
+             onclick="return confirm('Mavzu o\\'chirilsinmi?')">O'ch</button></td></tr>"""
+    content = f"""<div class="tt">Mavzular</div>{msg}{report}
     <div class="card"><div class="ch">Mavzular</div><div class="cb">
-    <form method="POST"><input type="hidden" name="action" value="update">
-    <table><thead><tr><th>#</th><th>Sarlavha</th><th>Tavsif</th><th></th></tr></thead><tbody>{rh}</tbody></table>
-    <button type="submit" class="btn bp" style="margin-top:14px">Saqlash</button></form>
+    <p style="font-size:12.5px;color:#7a8398;margin-bottom:12px">📗 <b>Ilova kuni</b> — mavzu shu kunning darsiga bog'lanadi:
+    suhbatdagi 5 so'z va 5 ibora ilovadagi o'sha darsning haqiqiy lug'atidan olinadi (A1/B1 — sarlavhadagi prefiksdan).
+    Bo'sh qolsa — so'zlarni AI o'zi tanlaydi. Dars kunlari: 1, 4, 8, 11, 15, 18, ...</p>
+    <form method="POST" style="margin-bottom:14px"><button type="submit" name="action" value="autolink" class="btn bs"
+      onclick="this.textContent='Ilovadan olinyapti... (1 daqiqagacha)'">🔗 Ilovadan avtomatik bog'lash (kun yozilmaganlarni)</button></form>
+    <form method="POST">
+    <table><thead><tr><th>#</th><th>Sarlavha</th><th>Tavsif</th><th>Ilova kuni</th><th></th></tr></thead><tbody>{rh}</tbody></table>
+    <button type="submit" name="action" value="update" class="btn bp" style="margin-top:14px">Saqlash</button></form>
     <hr style="margin:16px 0;border:none;border-top:1px solid #e8ecf6">
     <form method="POST"><input type="hidden" name="action" value="add">
     <div style="display:flex;gap:8px"><input name="nt" placeholder="Mavzu nomi" style="flex:1">
@@ -713,9 +748,11 @@ def settings():
         if sec == "bot":
             for k in ["free_limit","exam_questions","daily_start_text","welcome_text","welcome_media_type","welcome_media_file_id",
                       "daily_text","daily_media_type","daily_media_file_id","daily_time",
-                      "daily_target","trial_expired_text"]:
+                      "daily_target","trial_expired_text","no_access_text"]:
                 ss(k, request.form.get(k,""))
             ss("daily_enabled", "1" if request.form.get("daily_enabled") else "0")
+            td = request.form.get("trial_days", "0").strip()
+            ss("trial_days", str(int(td)) if td.isdigit() else "0")
             msg = '<div class="al">✅ Saqlandi!</div>'
         elif sec == "admin":
             if request.form.get("pw"): ss("admin_password", request.form.get("pw"))
@@ -748,6 +785,10 @@ def settings():
     <div class="fg"><label style="display:flex;align-items:center;gap:8px">
     <input type="checkbox" name="daily_enabled" value="1" {'checked' if g('daily_enabled')=='1' else ''} style="width:auto">
     Kundalik xabar yoqilgan</label></div>
+    <div class="fg"><label>🆓 Yangi userlarga bepul sinov (kun). <b>0 = o'chiq</b> — Premium yoki promokodsiz kirish yo'q</label>
+    <input type="number" min="0" name="trial_days" value="{g('trial_days') or '0'}"></div>
+    <div class="fg"><label>Dostupi yo'q yangi userga xabar (sinov o'chiq paytda)</label>
+    <textarea name="no_access_text" rows="4">{_h.escape(g('no_access_text') or NO_ACCESS_TEXT)}</textarea></div>
     <div class="fg"><label>Sinov tugaganda xabar</label><input name="trial_expired_text" value="{g('trial_expired_text')}"></div>
     <button type="submit" class="btn bp">Saqlash</button></form></div></div>
     <div class="card"><div class="ch">Admin kirish</div><div class="cb"><form method="POST">

@@ -18,9 +18,10 @@ from database import (
     set_mode, clear_mode, inc_exam_step, get_topics,
     set_targets, get_targets, inc_target_turn, clear_targets, add_target_result,
     record_items, get_review_items, get_seen_ru, get_learned_summary,
-    redeem_promo,
+    redeem_promo, trial_enabled, never_had_access, NO_ACCESS_TEXT,
 )
-from lesson_api import get_lesson, get_lesson_filled, get_week_lessons, build_daily_prompt, build_exam_prompt, pick_daily_targets, daily_topic_key
+from lesson_api import (get_lesson, get_lesson_filled, get_week_lessons, build_daily_prompt, build_exam_prompt,
+                        pick_daily_targets, daily_topic_key, get_topic_lesson, topic_level)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -152,9 +153,24 @@ def _groq_complete(messages, max_tokens):
     raise last_err
 
 
-def groq_chat(tid, text, system_override=None):
+# Bot AI'ga o'zi yuboradigan yashirin buyruqlar. Ular o'quvchining gapi emas: tarixga yozilmaydi
+# va /finish hisobiga kirmaydi (aks holda "жизнь", "вопрос", "слово" kabi so'zlar o'z-o'zidan ✅ bo'lardi).
+START_FREE_PROMPT = "Начинаем. Поприветствуй меня и задай один открытый вопрос о моей жизни."
+START_PROMPT = "Начинаем."
+CONTINUE_PROMPT = "Продолжаем. Задай следующий вопрос так, чтобы я мог использовать новые слова."
+HIDDEN_PROMPTS = {START_FREE_PROMPT, START_PROMPT, CONTINUE_PROMPT}
+
+
+def student_msgs(tid, limit=80):
+    """Faqat o'quvchining haqiqiy gaplari (eski bazada qolgan yashirin buyruqlar ham chiqarib tashlanadi)."""
+    return [m["content"] for m in get_history(tid, limit)
+            if m["role"] == "user" and m["content"].strip() not in HIDDEN_PROMPTS]
+
+
+def groq_chat(tid, text, system_override=None, hidden=False):
     hist = get_history(tid)
-    add_history(tid, "user", text)
+    if not hidden:
+        add_history(tid, "user", text)
     sys_msg = {"role": "system", "content": system_override or FREE_SYSTEM}
     reply = _groq_complete([sys_msg] + hist + [{"role": "user", "content": text}], max_tokens=900)
     add_history(tid, "assistant", reply)
@@ -293,6 +309,17 @@ def premium_keyboard():
     return InlineKeyboardMarkup([[InlineKeyboardButton("⭐ Premiumga o'tish", web_app=WebAppInfo(url=base + "#premium"))]])
 
 
+def access_keyboard():
+    """Dostupi yo'q userga: Premium + promokod tugmalari."""
+    rows = []
+    if MINIAPP_URL:
+        rows.append([InlineKeyboardButton("⭐ Premiumga o'tish", web_app=WebAppInfo(url=MINIAPP_URL.split("#")[0] + "#premium"))])
+    else:
+        rows.append([InlineKeyboardButton("⭐ Premium olish", url=gs("premium_link") or PREMIUM_LINK)])
+    rows.append([InlineKeyboardButton("🎟 Promokodim bor", callback_data="promo:ask")])
+    return InlineKeyboardMarkup(rows)
+
+
 async def send_premium_offer(message):
     """Premium haqida xabar. Matn va havola admin 'settings' dan: premium_offer_text, premium_link."""
     text = gs("premium_offer_text") or ("⭐ *Premium*\n\nCheksiz suhbat, ovozli javoblar va barcha mavzular.\n\n"
@@ -312,7 +339,10 @@ async def check(update, tid):
         await update.message.reply_text("Sizning kirishingiz cheklangan.")
         return False
     if a == "expired":
-        await update.message.reply_text(gs("trial_expired_text") or "Sinov muddati tugadi.", reply_markup=premium_keyboard())
+        if never_had_access(get_user(tid)):
+            await update.message.reply_text(gs("no_access_text") or NO_ACCESS_TEXT, reply_markup=access_keyboard())
+        else:
+            await update.message.reply_text(gs("trial_expired_text") or "Sinov muddati tugadi.", reply_markup=access_keyboard())
         return False
     if a == "limit":
         from database import effective_daily_limit
@@ -426,7 +456,7 @@ async def begin_free(message, context, uid, level):
     await context.bot.send_chat_action(message.chat_id, "typing")
     await setup_targets(message, uid, "Erkin suhbat", "свободный разговор о жизни, увлечениях, планах", level)
     await context.bot.send_chat_action(message.chat_id, "typing")
-    await _process_turn(fu, uid, "Начинаем. Поприветствуй меня и задай один открытый вопрос о моей жизни.")
+    await _process_turn(fu, uid, START_FREE_PROMPT, hidden=True)
 
 
 async def start_free_chat(update, context):
@@ -440,14 +470,43 @@ async def start_topic(message, context, uid, topic_id):
     if not topic:
         await message.reply_text("Bu mavzu topilmadi 😔", reply_markup=menu_keyboard())
         return
-    clear_history(uid); clear_mode(uid); lesson_system.pop(uid, None)
+    clear_history(uid); clear_mode(uid); clear_targets(uid); lesson_system.pop(uid, None)
     set_mode(uid, "topic")
-    lesson_system[uid] = TOPIC_SYSTEM.format(title=topic["title"], desc=(topic.get("description") or topic["title"])) + LEVEL_HINT.get(_level_of(topic["title"]), "")
     await message.reply_text(f"📚 Mavzu: *{topic['title']}*\nBoshlaymiz! Ovoz yuboring yoki yozing.\n/menu — menyuga qaytish", parse_mode="Markdown")
     await context.bot.send_chat_action(message.chat_id, "typing")
-    await setup_targets(message, uid, topic["title"], topic.get("description") or topic["title"], _level_of(topic["title"]) or "A1")
+    title, level = topic["title"], topic_level(topic["title"])
+    # Mavzu ilovadagi darsga bog'langan bo'lsa — so'z va iboralar o'sha darsning HAQIQIY lug'atidan
+    lesson = None
+    if topic.get("lesson_day"):
+        try:
+            lesson = await asyncio.to_thread(get_topic_lesson, topic)
+        except Exception as e:
+            logger.error(f"topic lesson: {e}")
+    lesson_system[uid] = _topic_system(topic, lesson)
+    fixed = None
+    if lesson:
+        fixed = pick_daily_targets(
+            lesson, get_review_items(uid, title, "word", 2), get_review_items(uid, title, "phrase", 2),
+            get_seen_ru(uid, "word", title, 500), get_seen_ru(uid, "phrase", title, 500), 5, 5)
+        if not (fixed[0] or fixed[1]):
+            fixed = None
+    else:
+        if topic.get("lesson_day"):
+            logger.warning(f"[MAVZU] '{title}' ilova darsi ({topic['lesson_day']}-kun) olinmadi — AI so'z tanlaydi")
+    await setup_targets(message, uid, title, topic.get("description") or title, level, fixed=fixed)
     await context.bot.send_chat_action(message.chat_id, "typing")
-    await _process_turn(fu, uid, "Начинаем.")
+    await _process_turn(fu, uid, START_PROMPT, hidden=True)
+
+
+def _topic_system(topic, lesson=None):
+    """Mavzu suhbati uchun AI ko'rsatmasi. Ilova darsi bo'lsa — darslik so'zlari va grammatikasi bilan."""
+    desc = topic.get("description") or topic["title"]
+    if lesson:
+        lesson = dict(lesson, level=topic_level(topic["title"]).lower())
+        return build_daily_prompt(lesson) + (
+            f"\n\nSuhbat mavzusi: {desc}. Agar mavzu vaziyat bo'lsa (kafe, do'kon, dorixona va h.k.), "
+            "tegishli rolni o'yna (ofitsiant, sotuvchi, farmatsevt) va dialogni shu rolda olib bor.")
+    return TOPIC_SYSTEM.format(title=topic["title"], desc=desc) + LEVEL_HINT.get(_level_of(topic["title"]), "")
 
 
 async def webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -491,14 +550,21 @@ PROMO_FAIL = {
 
 
 def gate_keyboard():
+    if not trial_enabled():
+        return access_keyboard()
+    days = gs("trial_days") or "7"
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🎟 Promokodim bor", callback_data="promo:ask")],
-        [InlineKeyboardButton("🆓 7 kun bepul boshlash", callback_data="promo:free")],
+        [InlineKeyboardButton(f"🆓 {days} kun bepul boshlash", callback_data="promo:free")],
     ])
 
 
 async def send_gate(message):
-    text = gs("gate_text") or "Promokodingiz bormi, yoki 7 kunlik bepul sinovdan boshlaymizmi? 👇"
+    if trial_enabled():
+        days = gs("trial_days") or "7"
+        text = gs("gate_text") or f"Promokodingiz bormi, yoki {days} kunlik bepul sinovdan boshlaymizmi? 👇"
+    else:
+        text = "Premium oling yoki promokodingizni kiriting 👇"
     await message.reply_text(text, reply_markup=gate_keyboard())
 
 
@@ -512,9 +578,11 @@ async def redeem_and_reply(message, uid, code):
         return
     kb = None
     if status in ("invalid", "inactive", "expired", "full"):
+        second = (InlineKeyboardButton("🆓 Bepul davom etish", callback_data="promo:free") if trial_enabled()
+                  else InlineKeyboardButton("⭐ Premium olish", url=gs("premium_link") or PREMIUM_LINK))
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("🔁 Qayta kiritish", callback_data="promo:ask")],
-            [InlineKeyboardButton("🆓 Bepul davom etish", callback_data="promo:free")],
+            [second],
         ])
     await message.reply_text(PROMO_FAIL.get(status, "Xatolik"), reply_markup=kb)
 
@@ -566,6 +634,9 @@ async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_menu(update.message)
         return
 
+    if len(parts) == 3 and parts[0] in ("d", "ex") and not await check(update, tid):
+        return
+
     if len(parts) == 3 and parts[0] == "d":
         level, day = parts[1], int(parts[2])
         lesson = await asyncio.to_thread(get_lesson_filled, level, day)
@@ -605,7 +676,7 @@ async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📝 {week}-hafta og'zaki imtihoni boshlandi! {get_exam_questions_count(tid)} ta savol beraman. Tayyor bo'lsangiz javob yozing yoki ovoz yuboring."
         )
         try:
-            reply = groq_chat(tid, "Начинаем.", lesson_system[tid])
+            reply = groq_chat(tid, START_PROMPT, lesson_system[tid], hidden=True)
             await send_voice(update, reply)
             await update.message.reply_text(reply)
         except Exception as e:
@@ -682,6 +753,13 @@ def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     return words, phrases
 
 
+def _targets_suffix(words, phrases):
+    return ("\n\nЦЕЛЬ УРОКА: ученик должен употребить в речи эти слова: "
+            + ", ".join(w["ru"] for w in words) + "; и эти фразы: " + "; ".join(p["ru"] for p in phrases) + ". "
+            "Не перечисляй и не диктуй их. Веди разговор так, чтобы ученик естественно их использовал: "
+            "задавай вопросы, на которые эти слова и фразы — удобный ответ. Сам тоже используй их в своих репликах.")
+
+
 async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True, heading=None):
     """Suhbat boshida 5 so'z + 5 iborani tanlaydi, foydalanuvchiga ko'rsatadi va AI ko'rsatmasiga qo'shadi.
     fixed=(words, phrases, n_review_w, n_review_p) berilsa — AI o'ylab topmaydi (kunlik dars lug'atidan).
@@ -702,11 +780,7 @@ async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True,
             return
         words, phrases = rev_w + new_w, rev_p + new_p
     set_targets(uid, title, level, words, phrases)
-    lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM).split("\n\nЦЕЛЬ УРОКА")[0] + (
-        "\n\nЦЕЛЬ УРОКА: ученик должен употребить в речи эти слова: "
-        + ", ".join(w["ru"] for w in words) + "; и эти фразы: " + "; ".join(p["ru"] for p in phrases) + ". "
-        "Не перечисляй и не диктуй их. Веди разговор так, чтобы ученик естественно их использовал: "
-        "задавай вопросы, на которые эти слова и фразы — удобный ответ. Сам тоже используй их в своих репликах.")
+    lesson_system[uid] = (lesson_system.get(uid) or FREE_SYSTEM).split("\n\nЦЕЛЬ УРОКА")[0] + _targets_suffix(words, phrases)
     lines = [(heading or "🎯 *Bugungi maqsad:* suhbatda shularni ishlating") + "\n", "📌 *So'zlar*"]
     lines += [f"{i}. {w['ru']} — {w['uz']}" + (" 🔁" if i <= len(rev_w) else "") for i, w in enumerate(words, 1)]
     lines += ["", "💬 *Iboralar*"]
@@ -768,7 +842,7 @@ async def finish_session(message, uid):
     t = get_targets(uid)
     if not t:
         return False
-    user_msgs = [m["content"] for m in get_history(uid, 80) if m["role"] == "user"]
+    user_msgs = student_msgs(uid, 80)
     _u = get_user(uid)
     if _u and _u["mode"] == "daily" and t.get("turns"):
         user_msgs = user_msgs[-max(1, t["turns"]):]   # faqat joriy to'plam davridagi javoblar
@@ -831,7 +905,7 @@ async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not hist:
         await update.message.reply_text("Suhbat hali boshlanmagan.")
         return
-    msgs = " ".join(m["content"] for m in hist if m["role"]=="user")
+    msgs = " ".join(student_msgs(tid, 80))
     await update.message.reply_text("📊 Tahlil qilyapman...")
     try:
         score = groq_score(msgs)
@@ -856,7 +930,7 @@ async def _daily_lesson(tid):
         return l
     u = get_user(tid)
     if u and u["mode"] == "daily" and u["cur_level"] and u["cur_day"]:
-        l = await asyncio.to_thread(get_lesson, u["cur_level"], u["cur_day"])
+        l = await asyncio.to_thread(get_lesson_filled, u["cur_level"], u["cur_day"])
         if l:
             daily_lessons[tid] = l
         return l
@@ -880,11 +954,47 @@ async def _next_daily_set(tid, cur):
     return words, phrases
 
 
-async def _process_turn(update, tid, text):
-    """Matn yoki ovozdan kelgan xabarni mode (free/daily/exam) ga qarab yuritadi."""
+async def _restore_system(tid, u):
+    """Bot qayta ishga tushganda xotiradagi AI ko'rsatmasi yo'qoladi. Bazadagi mode/cur_level/cur_day/cur_week
+    va session_targets dan uni qayta quradi (aks holda dars suhbati jimgina oddiy erkin suhbatga aylanardi)."""
+    mode = u["mode"] if u else ""
+    if not mode:
+        return None
+    t = get_targets(tid)
+    sysp = None
+    try:
+        if mode == "daily":
+            lesson = await _daily_lesson(tid)
+            sysp = build_daily_prompt(lesson) if lesson else None
+        elif mode == "exam" and u["cur_level"] and u["cur_week"]:
+            lessons = await asyncio.to_thread(get_week_lessons, u["cur_level"], u["cur_week"])
+            sysp = build_exam_prompt(lessons, u["cur_level"]) if lessons else None
+        elif mode == "topic" and t:
+            topic = next((x for x in get_topics() if x["title"] == t["topic"]), None)
+            if topic:
+                lesson = await asyncio.to_thread(get_topic_lesson, topic) if topic.get("lesson_day") else None
+                sysp = _topic_system(topic, lesson)
+        elif mode == "free":
+            sysp = FREE_SYSTEM + LEVEL_HINT.get((t or {}).get("level") or "", "")
+    except Exception as e:
+        logger.error(f"_restore_system({tid}, {mode}): {e}")
+    if not sysp:
+        return None
+    if t and mode != "exam":
+        sysp += _targets_suffix(t["words"], t["phrases"])
+    lesson_system[tid] = sysp
+    logger.info(f"[TIKLANDI] {tid}: '{mode}' rejimi ko'rsatmasi bazadan qayta qurildi")
+    return sysp
+
+
+async def _process_turn(update, tid, text, hidden=False):
+    """Matn yoki ovozdan kelgan xabarni mode (free/daily/exam) ga qarab yuritadi.
+    hidden=True — bot o'zi yuborgan buyruq (o'quvchi gapi emas): tarixga yozilmaydi, replika sanalmaydi."""
     u = get_user(tid)
     mode = u["mode"] if u else ""
     sys_prompt = lesson_system.get(tid)
+    if sys_prompt is None and mode:
+        sys_prompt = await _restore_system(tid, u)
     finished_exam = False
 
     if mode == "exam":
@@ -898,7 +1008,7 @@ async def _process_turn(update, tid, text):
             )
 
     try:
-        reply = groq_chat(tid, text, sys_prompt)
+        reply = await asyncio.to_thread(groq_chat, tid, text, sys_prompt, hidden)
     except Exception as e:
         logger.error(f"Groq (_process_turn): {e}")
         await update.message.reply_text(GENERIC_ERROR_TEXT)
@@ -919,12 +1029,12 @@ async def _process_turn(update, tid, text):
         InlineKeyboardButton("✅ Xatolar", callback_data=f"err:{tid}")
     ]]
     if mode in ("free", "topic", "daily") and get_targets(tid):
-        n = inc_target_turn(tid)
+        n = get_targets(tid)["turns"] if hidden else inc_target_turn(tid)
         ready, more = False, None
         if mode == "daily":
             # Maqsadning 80% i ishlatilgan (yoki suhbat uzayib ketgan) bo'lsa — "Davom etish" taklif qilinadi
             cur = get_targets(tid)
-            um = [m["content"] for m in get_history(tid, 80) if m["role"] == "user"][-n:]
+            um = student_msgs(tid, 80)[-n:] if n else []
             wu, pu = _local_judge(" ".join(um), cur["words"], cur["phrases"])
             tot, got = len(wu) + len(pu), sum(wu) + sum(pu)
             ready = bool(tot) and (got >= tot * 0.8 or n >= 8)
@@ -1034,7 +1144,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not nxt:
             await q.message.reply_text("Bugungi lug'at tugadi 🎉 Natijani ko'rish uchun «🏁 Yakunlash» ni bosing.")
             return
-        um = "\n".join([m["content"] for m in get_history(uid, 80) if m["role"] == "user"][-max(1, t["turns"]):])
+        um = "\n".join(student_msgs(uid, 80)[-max(1, t["turns"]):])
         await q.message.reply_text("📊 Natijani hisoblayapman...")
         try:
             wu, pu = await asyncio.to_thread(_judge_targets_sync, um, t["words"], t["phrases"])
@@ -1048,8 +1158,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await setup_targets(q.message, uid, t["topic"], "", t["level"], fixed=(nxt[0], nxt[1], 0, 0), tail=False,
                             heading="➡️ *Keyingi to'plam:* shularni ishlating")
         await context.bot.send_chat_action(q.message.chat_id, "typing")
-        await _process_turn(_FauxUpdate(q.message), uid,
-                            "Продолжаем. Задай следующий вопрос так, чтобы я мог использовать новые слова.")
+        await _process_turn(_FauxUpdate(q.message), uid, CONTINUE_PROMPT, hidden=True)
     elif d.startswith("fin:"):
         if not await finish_session(q.message, uid):
             await q.message.reply_text("Faol suhbat yo'q. /menu")
@@ -1073,11 +1182,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await start_topic(q.message, context, uid, tid_topic)
     elif d.startswith("godaily:"):
-        if lesson_system.get(uid) is None:
+        if lesson_system.get(uid) is None and await _restore_system(uid, get_user(uid)) is None:
             await q.message.reply_text("Sessiya eskirgan, iltimos ilovadan qayta kiring.")
             return
         await context.bot.send_chat_action(q.message.chat_id, "typing")
-        await _process_turn(_FauxUpdate(q.message), uid, "Начинаем.")
+        await _process_turn(_FauxUpdate(q.message), uid, START_PROMPT, hidden=True)
     elif d.startswith("help:"):
         await q.message.reply_text(
             "💡 *Yordam:*\n\n🎤 Ovoz yuboring\n✍️ Matn yozing\n"

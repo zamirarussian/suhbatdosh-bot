@@ -116,6 +116,8 @@ def init():
         title TEXT, description TEXT,
         ord INTEGER DEFAULT 0, active INTEGER DEFAULT 1
     )""")
+    # Mavzu -> ilovadagi dars kuni (shu kun lug'ati bilan suhbat). NULL = AI o'zi so'z tanlaydi
+    _add_col(c, "topics", "lesson_day", "INTEGER")
     c.execute("""CREATE TABLE IF NOT EXISTS history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         telegram_id INTEGER, role TEXT, content TEXT,
@@ -181,6 +183,14 @@ def _seed_rtk_topics(c):
     c.execute("INSERT OR REPLACE INTO settings VALUES ('rtk_topics_seeded','1')")
 
 
+NO_TRIAL_WELCOME = ("Xush kelibsiz! 👋 Men Zamira — rus tili muallimingizman.\n\n"
+                    "Men bilan ruscha ovozli suhbat qilib, gapirishni mashq qilasiz. "
+                    "Boshlash uchun Premium oling yoki promokodingiz bo'lsa kiriting 👇")
+NO_ACCESS_TEXT = ("⭐ Suhbatdosh — Premium xizmat.\n\nGaplashishni boshlash uchun Premium oling:\n"
+                  "• 1 oy — 99 000 so'm\n• 3 oy — 179 000 so'm (121 000 so'm tejaysiz)\n\n"
+                  "Promokodingiz bo'lsa — «🎟 Promokodim bor» ni bosing.")
+
+
 def _seed(c):
     defs = {
         "free_limit": "3",
@@ -230,6 +240,13 @@ def _seed(c):
                 "⏰ 7 kunlik bepul davringiz tugadi.\n\nSuhbatdoshda gaplashishni davom ettirish uchun Premiumga o'ting:\n"
                 "• 1 oy — 99 000 so'm\n• 3 oy — 179 000 so'm (121 000 so'm tejaysiz)",))
         c.execute("INSERT OR REPLACE INTO settings VALUES ('v2_trial7','1')")
+    if not c.execute("SELECT 1 FROM settings WHERE key='v5_notrial'").fetchone():
+        # Yangi qo'shilganlarga bepul sinov berilmaydi (0 = o'chiq). Hozir sinovda bo'lganlar o'z muddatini tugatadi.
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('trial_days','0')")
+        old = c.execute("SELECT value FROM settings WHERE key='welcome_text'").fetchone()
+        if (not old) or ("bepul sinov" in (old["value"] or "")):
+            c.execute("INSERT OR REPLACE INTO settings VALUES ('welcome_text', ?)", (NO_TRIAL_WELCOME,))
+        c.execute("INSERT OR REPLACE INTO settings VALUES ('v5_notrial','1')")
     if not c.execute("SELECT 1 FROM settings WHERE key='v4_chatlog'").fetchone():
         c.execute("INSERT INTO chat_log (telegram_id,role,content,created_at) SELECT telegram_id,role,content,created_at FROM history")
         c.execute("INSERT OR REPLACE INTO settings VALUES ('v4_chatlog','1')")
@@ -255,6 +272,16 @@ def ss(key, val):
 
 
 # ===== USERS =====
+def trial_enabled():
+    try:
+        return int(gs("trial_days") or 0) > 0
+    except ValueError:
+        return False
+
+def never_had_access(u):
+    """Bepul sinov o'chiq paytda qo'shilgan va hali Premium olmagan user (trial_days=0)."""
+    return u is not None and u["status"] == "expired" and (u["trial_days"] == 0) and not u["premium_until"]
+
 def get_user(tid):
     c = db(); r = c.execute("SELECT * FROM users WHERE telegram_id=?", (tid,)).fetchone(); c.close(); return r
 
@@ -264,8 +291,14 @@ def create_user(tid, name, username):
         td = int(gs("trial_days") or 7)
     except ValueError:
         td = 7
-    c.execute("INSERT OR IGNORE INTO users (telegram_id,name,username,trial_start,trial_days) VALUES (?,?,?,?,?)",
-              (tid, name, username, str(date.today()), td))
+    if td <= 0:
+        # Bepul sinov o'chiq: Premium yoki promokodsiz kirish yo'q. trial_notified=1 —
+        # "sinov tugadi" xabari bunday userlarga yuborilmasin (ularda sinov bo'lmagan).
+        c.execute("INSERT OR IGNORE INTO users (telegram_id,name,username,status,trial_start,trial_days,trial_notified) "
+                  "VALUES (?,?,?,'expired',?,0,1)", (tid, name, username, str(date.today())))
+    else:
+        c.execute("INSERT OR IGNORE INTO users (telegram_id,name,username,trial_start,trial_days) VALUES (?,?,?,?,?)",
+                  (tid, name, username, str(date.today()), td))
     c.commit(); c.close()
 
 def update_user(tid, **kw):
@@ -305,7 +338,8 @@ def check_access(tid):
     if u["status"] == "blocked": return "blocked"
     if u["status"] == "trial":
         start = datetime.strptime(u["trial_start"], "%Y-%m-%d").date()
-        if date.today() > start + timedelta(days=u["trial_days"] or 3):
+        td = u["trial_days"] if u["trial_days"] is not None else 3
+        if date.today() > start + timedelta(days=td):
             update_user(tid, status="expired"); return "expired"
     elif u["status"] == "expired":
         return "expired"
