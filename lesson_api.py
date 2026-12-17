@@ -35,9 +35,14 @@ def _take_slice(items, k, parts=3):
 
 
 def get_lesson_filled(level, day):
-    """Har kuni boshqa lug'at. Ilovada 7 kunlik sikl: 1-kun va 4-kun — dars kunlari (lug'at shu yerda),
-    2-3 va 5-6 — takror kunlari (o'sha dars kunining lug'ati). Bot esa dars kunining lug'atini 3 ga bo'ladi:
-    1-kun 1-qismi, 2-kun 2-qismi, 3-kun 3-qismi (4-5-6 ham shunday). Shunda har kuni yangi so'z va ibora chiqadi."""
+    """Har kuni boshqa lug'at — ilova bilan bir xil mantiq.
+    Ilovada 7 kunlik sikl: 1 va 4 — dars kunlari, 2-3 va 5-6 — takror kunlari, 7 — imtihon.
+    Lug'at (va iboralar) har biri alohida shunday tanlanadi:
+      • kunning O'Z lug'ati bor va u takror kuni bo'lsa -> o'zi to'liq (ilova ham shuni ko'rsatadi);
+      • dars kuni, va ilova adminkasida «taqsimlash» bosilgan (keyingi kunda ham o'z lug'ati bor) -> o'zi to'liq;
+      • aks holda dars kunining lug'ati 3 ga bo'linadi: 1/4-kun 1-qism, 2/5-kun 2-qism, 3/6-kun 3-qism.
+    Avval bot faqat oxirgi qoidani ishlatardi: taqsimlangan kunlarda 4-kun 10 ta so'zdan faqat 3-4 tasini olar,
+    5- va 6-kunlarning o'z lug'ati umuman e'tiborsiz qolardi."""
     lesson = get_lesson(level, day)
     if not lesson:
         return None
@@ -50,22 +55,28 @@ def get_lesson_filled(level, day):
         return lesson                                  # imtihon kuni
     base = n - p + 1 if p <= 3 else n - p + 4          # dars kuni
     k = (p - 1) % 3                                    # 0, 1, 2
-    src = lesson if (n == base and (lesson.get("vocab") or lesson.get("formulas"))) else None
-    if src is None:
-        src = get_lesson(level, base) if n != base else lesson
-    if not src or not (src.get("vocab") or src.get("formulas")):
-        return lesson
+    base_l = lesson if n == base else get_lesson_cached(level, base)
+    next_l = get_lesson_cached(level, base + 1) if n == base else None
     lesson = dict(lesson)
-    vocab = src.get("vocab") or []
-    forms = src.get("formulas") or []
-    lesson["vocab"] = _take_slice(vocab, k) if len(vocab) >= 6 else vocab
-    lesson["formulas"] = _take_slice(forms, k) if len(forms) >= 6 else forms
-    if not lesson.get("grammar"):
-        lesson["grammar"] = src.get("grammar", [])
+    info = []
+    for field in ("vocab", "formulas"):
+        own = lesson.get(field) or []
+        distributed = bool(next_l and next_l.get(field))
+        if own and (n != base or distributed):
+            lesson[field] = [dict(x, passive=False) for x in own]   # kunlik suhbatda hammasi faol maqsad
+            info.append(f"{field}: o'zi ({len(own)})")
+            continue
+        src = (base_l or {}).get(field) or []
+        if not src:
+            info.append(f"{field}: yo'q")
+            continue
+        lesson[field] = _take_slice(src, k) if len(src) >= 6 else src
+        info.append(f"{field}: {base}-kun {k + 1}/3 ({len(lesson[field])})")
+    if not lesson.get("grammar") and base_l:
+        lesson["grammar"] = base_l.get("grammar", [])
     lesson["vocab_source_day"] = base
     lesson["vocab_slice"] = k + 1
-    logger.info(f"get_lesson_filled: {level} {n}-kun -> {base}-kun lug'atining {k + 1}/3 qismi "
-                f"({len(lesson['vocab'])} so'z, {len(lesson['formulas'])} ibora)")
+    logger.info(f"get_lesson_filled: {level} {n}-kun -> " + ", ".join(info))
     return lesson
 
 
