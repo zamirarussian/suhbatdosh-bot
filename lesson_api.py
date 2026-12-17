@@ -34,6 +34,9 @@ def _take_slice(items, k, parts=3):
     return [dict(x, passive=False) for x in out]   # kunlik suhbatda hammasi faol maqsad
 
 
+SLICE_MIN = 15
+
+
 def get_lesson_filled(level, day):
     """Har kuni boshqa lug'at — ilova bilan bir xil mantiq.
     Ilovada 7 kunlik sikl: 1 va 4 — dars kunlari, 2-3 va 5-6 — takror kunlari, 7 — imtihon.
@@ -43,19 +46,24 @@ def get_lesson_filled(level, day):
       • aks holda dars kunining lug'ati 3 ga bo'linadi: 1/4-kun 1-qism, 2/5-kun 2-qism, 3/6-kun 3-qism.
     Avval bot faqat oxirgi qoidani ishlatardi: taqsimlangan kunlarda 4-kun 10 ta so'zdan faqat 3-4 tasini olar,
     5- va 6-kunlarning o'z lug'ati umuman e'tiborsiz qolardi."""
-    lesson = get_lesson(level, day)
-    if not lesson:
-        return None
     try:
         n = int(day)
     except (TypeError, ValueError):
-        return lesson
+        return get_lesson(level, day)
     p = (n - 1) % 7 + 1
+    lesson = get_lesson(level, n)
     if p == 7:
         return lesson                                  # imtihon kuni
     base = n - p + 1 if p <= 3 else n - p + 4          # dars kuni
     k = (p - 1) % 3                                    # 0, 1, 2
     base_l = lesson if n == base else get_lesson_cached(level, base)
+    if not lesson:
+        # Takror kuni uchun ilova bazasida qator yo'q — ilova baribir dars kunining lug'atini ko'rsatadi,
+        # bot ham shunday qiladi (avval "dars tayyor emas" deb to'xtab qolardi)
+        if n == base or not base_l:
+            return None
+        lesson = {k2: v for k2, v in base_l.items() if k2 not in ("vocab", "formulas")}
+        lesson.update(day=n, vocab=[], formulas=[])
     next_l = get_lesson_cached(level, base + 1) if n == base else None
     lesson = dict(lesson)
     info = []
@@ -70,7 +78,8 @@ def get_lesson_filled(level, day):
         if not src:
             info.append(f"{field}: yo'q")
             continue
-        lesson[field] = _take_slice(src, k) if len(src) >= 6 else src
+        # Kichik lug'at (15 dan kam) bo'linmaydi: aks holda kuniga 2-3 ta so'z qolardi, ilova esa hammasini ko'rsatadi
+        lesson[field] = _take_slice(src, k) if len(src) >= SLICE_MIN else [dict(x, passive=False) for x in src]
         info.append(f"{field}: {base}-kun {k + 1}/3 ({len(lesson[field])})")
     if not lesson.get("grammar") and base_l:
         lesson["grammar"] = base_l.get("grammar", [])
@@ -152,12 +161,9 @@ def match_topic_day(description, titles):
 
 def get_week_lessons(level, week):
     start = (week - 1) * 7 + 1
-    lessons = []
-    for day in range(start, start + 6):
-        l = get_lesson(level, day)
-        if l:
-            lessons.append(l)
-    return lessons
+    with ThreadPoolExecutor(max_workers=6) as ex:     # 6 ta kun parallel (avval ketma-ket, har biri 45 s gacha)
+        res = list(ex.map(lambda d: get_lesson_cached(level, d), range(start, start + 6)))
+    return [l for l in res if l]
 
 
 # ===== Daraja bo'yicha grammatik chegara =====
@@ -309,10 +315,18 @@ def build_daily_prompt(lesson):
 
 def build_exam_prompt(lessons, level):
     topics = ", ".join(l.get("topic", "") for l in lessons)
-    vocab_all = []
-    for l in lessons:
-        vocab_all += l.get("vocab", [])
-    vocab = ", ".join(v.get("ru", "") for v in vocab_all[:25])
+    # Har kundan navbatma-navbat (avval faqat birinchi 25 ta so'z olinardi — deyarli hammasi 1-kundan,
+    # 4-kun va boshqa kunlar so'zlari imtihonga kirmasdi). Takrorlar olib tashlanadi, faol so'zlar oldin.
+    pools = [[v for v in l.get("vocab", []) if not v.get("passive")] + [v for v in l.get("vocab", []) if v.get("passive")]
+             for l in lessons]
+    vocab_all, seen = [], set()
+    for i in range(max((len(x) for x in pools), default=0)):
+        for pool in pools:
+            if i < len(pool):
+                ru = (pool[i].get("ru") or "").strip()
+                if ru and ru not in seen:
+                    seen.add(ru); vocab_all.append(ru)
+    vocab = ", ".join(vocab_all[:40])
     level_l = (level or "a1").lower()
     level_rule = LEVEL_RULES.get(level_l, LEVEL_RULES["a1"])
 
