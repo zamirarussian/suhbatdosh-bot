@@ -99,7 +99,42 @@ def tg(path, **kw):
 
 @app.route("/status")
 def status():
-    return jsonify({"ok": True})
+    # /status?ilova=1 — ilova bilan aloqani tekshiradi. Maxfiy kalit chiqmaydi,
+    # faqat HTTP javob kodi va dars topildimi-yo'qmi ko'rinadi.
+    if request.args.get("ilova") != "1":
+        return jsonify({"ok": True})
+    import urllib.parse as _up
+    from lesson_api import ILOVA_URL, BOT_API_SECRET, get_lesson_filled
+    out = {
+        "ok": True,
+        "ilova_host": _up.urlparse(ILOVA_URL).netloc if ILOVA_URL else "(ILOVA_URL o'rnatilmagan)",
+        "secret_bor": bool(BOT_API_SECRET),
+        "kunlar": {},
+    }
+    for lvl, day in (("a1", 4), ("a1", 5), ("a1", 7), ("b1", 5)):
+        nat = {}
+        try:
+            r = req.get(f"{ILOVA_URL}/api/lesson-brief",
+                        params={"level": lvl, "day": day, "secret": BOT_API_SECRET}, timeout=25)
+            nat["http"] = r.status_code
+            try:
+                j = r.json()
+                nat["ok"] = bool(j.get("ok"))
+                nat["xato"] = j.get("error")
+                nat["vocab"] = len(j.get("vocab") or [])
+            except Exception:
+                nat["xato"] = "json emas"
+        except Exception as e:
+            nat["http"] = None
+            nat["xato"] = f"{type(e).__name__}: {str(e)[:120]}"
+        try:
+            f = get_lesson_filled(lvl, day)
+            nat["botga_yetdi"] = bool(f)
+            nat["botdagi_vocab"] = len((f or {}).get("vocab") or [])
+        except Exception as e:
+            nat["botga_yetdi"] = f"XATO {type(e).__name__}"
+        out["kunlar"][f"{lvl}-{day}"] = nat
+    return jsonify(out)
 
 
 @app.route("/miniapp.html")
