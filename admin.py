@@ -75,6 +75,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 <a href="/admin/chats" class="n {%chats%}"><i class="ti ti-messages"></i> Suhbatlar</a>
 <a href="/admin/users" class="n {%users%}"><i class="ti ti-users"></i> Foydalanuvchilar</a>
 <a href="/admin/bulk" class="n {%bulk%}"><i class="ti ti-gift"></i> Ommaviy Premium</a>
+<a href="/admin/lesson-check" class="n"><i class="ti ti-search"></i> Dars tekshiruvi</a>
 <a href="/admin/stats" class="n {%stats%}"><i class="ti ti-message-2"></i> AI Statistika</a>
 <a href="/admin/streak" class="n {%streak%}"><i class="ti ti-flame"></i> Streak xabarlari</a>
 <a href="/admin/topics" class="n {%topics%}"><i class="ti ti-books"></i> Mavzular</a>
@@ -915,6 +916,33 @@ _ST = {"premium": ("Premium", "#12915a"), "trial": ("Sinov", "#b45f06"), "expire
 def _initials(name):
     p = [x for x in (name or "").replace("@", " ").split() if x]
     return ((p[0][0] + (p[1][0] if len(p) > 1 else "")) if p else "?").upper()
+
+
+@app.route("/admin/lesson-check")
+@lr
+def lesson_check():
+    """Dars tekshiruvi: ilovadan kun uchun nima kelayotgani va bot qaysi lug'atni olishi."""
+    from lesson_api import lesson_debug
+    level = (request.args.get("level") or "a1").lower()
+    day = request.args.get("day") or ""
+    res = ""
+    if day:
+        d = lesson_debug(level, day)
+        rows = "".join(
+            f'<tr><td>{k}-kun</td><td>{v["http"]}</td><td>{"✅" if v["ok"] else "❌"}</td><td>{_h.escape(v["topic"])}</td>'
+            f'<td>{v["vocab"]}</td><td>{v["formulas"]}</td><td>{_h.escape(v["err"])}</td></tr>' for k, v in d["raw"].items())
+        f = d["filled"]
+        fl = (f'<b>Bot tanlaydi:</b> {f["vocab"]} so\'z, {f["formulas"]} ibora (lug\'at manbasi: {f["source_day"]}-kun, qism {f["slice"]}/3)<br>'
+              f'Namuna: {_h.escape(", ".join(x or "" for x in f["sample"]))}') if f else '<b style="color:#b91c1c">Bot dars topa olmadi</b> (ilova javob bermadi yoki dars yo\'q)'
+        res = (f'<div class="card" style="margin-top:16px"><div class="cb"><div class="muted">ILOVA_URL: {_h.escape(d["ilova_url"])}</div>'
+               f'<table style="margin:10px 0"><thead><tr><th>Kun</th><th>HTTP</th><th>OK</th><th>Mavzu</th><th>So\'z</th><th>Ibora</th><th>Xato</th></tr></thead><tbody>{rows}</tbody></table>'
+               f'{fl}{"<br>" + _h.escape(d["error"]) if d["error"] else ""}</div></div>')
+    content = f"""<h2 style="margin:0 0 12px">🔎 Dars tekshiruvi</h2>
+    <form method="GET" style="display:flex;gap:8px;align-items:center">
+      <select name="level"><option value="a1" {"selected" if level == "a1" else ""}>A1</option><option value="b1" {"selected" if level == "b1" else ""}>B1</option></select>
+      <input name="day" type="number" min="1" value="{_h.escape(day)}" placeholder="Kun (masalan 5)" style="width:160px"><button class="btn bp">Tekshirish</button>
+    </form>{res}"""
+    return pg(content, "bulk")
 
 
 @app.route("/admin/bulk", methods=["GET", "POST"])

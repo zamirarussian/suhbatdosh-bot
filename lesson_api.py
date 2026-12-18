@@ -89,6 +89,44 @@ def get_lesson_filled(level, day):
     return lesson
 
 
+def lesson_debug(level, day):
+    """Diagnostika: ilovadan nima kelayotganini va bot qaysi lug'atni tanlashini ko'rsatadi (adminkadagi 'Dars tekshiruvi')."""
+    out = {"ilova_url": ILOVA_URL or "(o'rnatilmagan!)", "level": level, "day": day, "raw": {}, "filled": None, "error": ""}
+    try:
+        n = int(day)
+    except (TypeError, ValueError):
+        out["error"] = "kun raqam bo'lishi kerak"
+        return out
+    p = (n - 1) % 7 + 1
+    base = n - p + 1 if p <= 3 else n - p + 4
+    for d in sorted({n, base, base + 1}):
+        info = {"http": None, "ok": None, "topic": "", "vocab": 0, "formulas": 0, "err": ""}
+        if ILOVA_URL:
+            try:
+                r = requests.get(f"{ILOVA_URL}/api/lesson-brief",
+                                 params={"level": level, "day": d, "secret": BOT_API_SECRET}, timeout=45)
+                info["http"] = r.status_code
+                j = r.json()
+                info["ok"] = bool(j.get("ok"))
+                info["topic"] = j.get("topic", "")
+                info["vocab"] = len(j.get("vocab") or [])
+                info["formulas"] = len(j.get("formulas") or [])
+                info["err"] = j.get("error", "")
+            except Exception as e:
+                info["err"] = str(e)[:150]
+        out["raw"][d] = info
+    try:
+        _lesson_cache.clear()
+        f = get_lesson_filled(level, n)
+        if f:
+            out["filled"] = {"topic": f.get("topic", ""), "vocab": len(f.get("vocab") or []), "formulas": len(f.get("formulas") or []),
+                             "source_day": f.get("vocab_source_day"), "slice": f.get("vocab_slice"),
+                             "sample": [v.get("ru") for v in (f.get("vocab") or [])[:5]]}
+    except Exception as e:
+        out["error"] = str(e)[:200]
+    return out
+
+
 # ===== Bot mavzulari uchun ilova darsi (Mavzu tanlash) =====
 import re as _re
 import time as _time

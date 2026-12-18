@@ -656,8 +656,12 @@ async def _start_inner(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 get_seen_ru(tid, "word", tkey, 500), get_seen_ru(tid, "phrase", tkey, 500), DAILY_SET, DAILY_SET)
             if fixed[0] or fixed[1]:
                 await setup_targets(update.message, tid, tkey, "", level.upper(), fixed=fixed, tail=False)
+            else:
+                # Ilovadan lug'at kelmadi (bo'sh kun / ma'lumot saqlanmagan): maqsad baribir bo'lsin — mavzu bo'yicha AI tanlaydi
+                logger.warning(f"daily {level} {day}-kun: ilovadan lug'at kelmadi, maqsad mavzu bo'yicha tuziladi")
+                await setup_targets(update.message, tid, tkey, lesson.get("topic", ""), level.upper())
         except Exception as e:
-            logger.error(f"daily targets: {e}")
+            logger.exception(f"daily targets: {e}")
         tpl = gs("daily_start_text") or "Salom! Bugun «{topic}» mavzusida gaplashamiz. Tayyormisiz?"
         text = tpl.replace("{topic}", lesson.get("topic", ""))
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Ketdik!", callback_data=f"godaily:{tid}")]])
