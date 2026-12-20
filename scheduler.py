@@ -93,9 +93,9 @@ def check_promo_expiry():
                 tg_send(r["telegram_id"], "⏳ Promokod bilan olgan Premium muddatingiz bugun tugaydi. Davom ettirish uchun 👇", reply_markup=kb)
                 conn.execute("UPDATE promo_redemptions SET reminded=1 WHERE id=?", (r["id"],))
             elif today > until and not r["notified"]:
-                conn.execute("UPDATE users SET status='expired', premium_until=NULL WHERE telegram_id=? "
+                conn.execute("UPDATE users SET status='expired', premium_until=NULL, premium_ended=? WHERE telegram_id=? "
                              "AND status='premium' AND premium_until IS NOT NULL AND premium_until < ?",
-                             (r["telegram_id"], str(today)))
+                             (str(today), r["telegram_id"], str(today)))
                 u = conn.execute("SELECT status FROM users WHERE telegram_id=?", (r["telegram_id"],)).fetchone()
                 if u and u["status"] == "expired":
                     tg_send(r["telegram_id"], gs("promo_expired_text") or "Premium muddatingiz tugadi.", reply_markup=kb)

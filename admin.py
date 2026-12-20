@@ -54,7 +54,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 .sbb{background:#fde8ea;color:#c42b3a;border-radius:5px;padding:3px 8px;font-size:11px}
 .modal-bg{display:none;position:fixed;inset:0;background:rgba(20,24,40,.5);z-index:100;align-items:center;justify-content:center;padding:16px}
 .modal-bg.on{display:flex}
-.modal{background:#fff;border-radius:14px;max-width:420px;width:100%;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.2)}
+.modal{background:#fff;border-radius:14px;max-width:420px;width:100%;max-height:calc(100vh - 32px);overflow-y:auto;box-shadow:0 20px 50px rgba(0,0,0,.2)}
 .modal-h{padding:18px 20px 14px;border-bottom:1px solid #e8ecf6}
 .modal-h .nm{font-weight:700;font-size:16px}.modal-h .id{font-size:12px;color:#7a8398;margin-top:2px}
 .modal-b{padding:16px 20px}
@@ -81,6 +81,8 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 <a href="/admin/topics" class="n {%topics%}"><i class="ti ti-books"></i> Mavzular</a>
 <a href="/admin/promo" class="n {%promo%}"><i class="ti ti-ticket"></i> Promokodlar</a>
 <a href="/admin/broadcast" class="n {%bc%}"><i class="ti ti-speakerphone"></i> Xabar yuborish</a>
+<a href="/admin/segments" class="n {%seg%}"><i class="ti ti-filter"></i> Segmentlar</a>
+<a href="/admin/surveys" class="n {%surv%}"><i class="ti ti-list-check"></i> So'rovnomalar</a>
 <a href="/admin/settings" class="n {%sett%}"><i class="ti ti-settings"></i> Sozlamalar</a>
 <a href="/admin/logout" class="n" style="color:#e42a3b;margin-top:20px"><i class="ti ti-logout"></i> Chiqish</a>
 </div><div class="mn">{{CONTENT}}</div></div></body></html>"""
@@ -88,7 +90,7 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 
 def pg(content, active=""):
     h = S.replace("{{CONTENT}}", content)
-    for k in ["dash","users","stats","streak","topics","bc","sett","promo","chats","bulk"]:
+    for k in ["dash","users","stats","streak","topics","bc","sett","promo","chats","bulk","seg","surv"]:
         h = h.replace("{%"+k+"%}", "on" if k==active else "")
     return h
 
@@ -423,6 +425,20 @@ def users():
           <label class="opt-row"><input type="radio" name="accmode" value="premium_60"> 💳 Premium — 2 oy</label>
           <label class="opt-row"><input type="radio" name="accmode" value="premium_perm"> ♾️ Premium — doimiy</label>
           <label class="opt-row"><input type="radio" name="accmode" value="blocked"> 🚫 Bloklash</label>
+          <div id="acc-src" style="display:none">
+          <div class="modal-sub">Qanday berildi?</div>
+          <div style="display:flex;gap:8px;margin-bottom:10px">
+            <label class="opt-row" style="flex:1;border:1px solid #e0e4ef;border-radius:8px;padding:8px 10px"><input type="radio" name="accsrc" value="tolov" checked> 💳 To'lov</label>
+            <label class="opt-row" style="flex:1;border:1px solid #e0e4ef;border-radius:8px;padding:8px 10px"><input type="radio" name="accsrc" value="sovga"> 🎁 Sovg'a</label>
+          </div>
+          <div id="acc-pay" class="two" style="gap:8px">
+            <div class="fg"><label>Summa, so'm</label><input id="acc-amount" inputmode="numeric" placeholder="99000"></div>
+            <div class="fg"><label>To'lov usuli</label><select id="acc-method"><option>Click</option><option>Payme</option><option>Karta</option><option>Naqd</option></select></div>
+          </div>
+          <div class="fg"><label>Izoh (ixtiyoriy)</label><input id="acc-note" placeholder="masalan: so'rovnomadan keyin"></div>
+          </div>
+          <div class="modal-sub">To'lovlar tarixi</div>
+          <div id="acc-hist" class="muted">…</div>
           <div class="modal-sub">Limitlar (shu userga xos)</div>
           <div class="fg"><label>Kunlik suhbat limiti</label><input id="acc-dl" placeholder="bo'sh=standart, 0=cheksiz, son=maxsus"></div>
           <div class="fg"><label>Imtihon savollari soni</label><input id="acc-el" placeholder="bo'sh=standart, son=maxsus"></div>
@@ -448,12 +464,42 @@ def users():
       document.querySelectorAll('input[name=accmode]').forEach(function(x){{x.checked=false;}});
       document.getElementById('acc-dl').value=tr.dataset.dl||'';
       document.getElementById('acc-el').value=tr.dataset.el||'';
+      document.getElementById('acc-src').style.display='none';
+      document.getElementById('acc-amount').value=''; document.getElementById('acc-note').value='';
+      loadHist();
       document.getElementById('accBg').classList.add('on');
+    }}
+    var PRICE={{premium_30:99000}};
+    document.addEventListener('change',function(e){{
+      if(e.target.name==='accmode'){{
+        var prem=e.target.value.indexOf('premium')===0;
+        document.getElementById('acc-src').style.display=prem?'block':'none';
+        document.getElementById('acc-amount').value=PRICE[e.target.value]||'';
+      }}
+      if(e.target.name==='accsrc') document.getElementById('acc-pay').style.display=e.target.value==='tolov'?'grid':'none';
+    }});
+    var SRCNM={{tolov:"To'lov",sovga:"Sovg'a",promo:'Promokod',nomalum:"Noma'lum"}};
+    async function loadHist(){{
+      var box=document.getElementById('acc-hist'); box.textContent='…';
+      var r=await fetch('/admin/users/'+ACC_TID+'/payments'); var list=await r.json();
+      if(!list.length){{box.textContent='Hali yozuv yo\\'q';return;}}
+      box.innerHTML=list.map(function(p){{
+        var t=(p.amount?p.amount.toLocaleString('ru-RU')+' so\\'m · ':'')+(p.days?p.days+' kun':'')+(p.note?' · '+p.note.replace(/</g,'&lt;'):'');
+        var fix=p.source==='nomalum'?' <button type="button" class="btn bo bs" onclick="fixSrc('+p.id+',\\'tolov\\')">To\\'lov edi</button> <button type="button" class="btn bo bs" onclick="fixSrc('+p.id+',\\'sovga\\')">Sovg\\'a edi</button>':'';
+        return '<div style="padding:6px 0;border-bottom:1px solid #f0f2f8;font-size:12px"><b>'+SRCNM[p.source]+'</b> · '+(p.created_at||'').slice(0,10)+(t?' · '+t:'')+fix+'</div>';
+      }}).join('');
+    }}
+    async function fixSrc(id,src){{
+      await fetch('/admin/payments/'+id+'/source',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{source:src}})}});
+      loadHist();
     }}
     function closeAcc(){{document.getElementById('accBg').classList.remove('on');}}
     async function saveAcc(){{
       var m=document.querySelector('input[name=accmode]:checked');
-      var body={{tid:ACC_TID, mode: m?m.value:'', limit_val:document.getElementById('acc-dl').value, exam_val:document.getElementById('acc-el').value}};
+      var src=document.querySelector('input[name=accsrc]:checked');
+      var body={{tid:ACC_TID, mode: m?m.value:'', limit_val:document.getElementById('acc-dl').value, exam_val:document.getElementById('acc-el').value,
+                source: src?src.value:'tolov', amount: document.getElementById('acc-amount').value.replace(/\D/g,''),
+                method: document.getElementById('acc-method').value, note: document.getElementById('acc-note').value}};
       var r=await fetch('/admin/users/update',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});
       if(r.ok){{location.reload();}}else{{alert('Xato yuz berdi');}}
     }}
@@ -477,6 +523,7 @@ def users():
     <option value="premium_60">Premium — 2 oy</option>
     <option value="trial_3">Sinov — 3 kun</option>
     </select></div>
+    <div class="fg" style="width:150px;margin:0"><label>Manba</label><select id="qg-src"><option value="tolov">💳 To'lov</option><option value="sovga">🎁 Sovg'a</option></select></div>
     <button type="submit" class="btn bp">Berish</button></form></div></div>
     <script>
     async function quickGrant(e){{
@@ -484,7 +531,7 @@ def users():
       var tid=document.getElementById('qg-tid').value.trim();
       if(!tid)return false;
       var mode=document.getElementById('qg-mode').value;
-      var r=await fetch('/admin/users/update',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{tid:tid,mode:mode}})}});
+      var r=await fetch('/admin/users/update',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{tid:tid,mode:mode,source:document.getElementById('qg-src').value}})}});
       if(r.ok){{location.reload();}}else{{alert('Xato — ID topilmadi bo\\'lishi mumkin (avval botga /start bergan bo\\'lishi kerak)');}}
       return false;
     }}
@@ -518,6 +565,12 @@ def users_update():
     if mode in mode_map:
         m, days = mode_map[mode]
         grant_access(tid, m, days)
+        if m.startswith("premium"):
+            from payments_segments import add_payment
+            src = d.get("source") if d.get("source") in ("tolov", "sovga") else "tolov"
+            amt = str(d.get("amount") or "").strip()
+            add_payment(tid, src, days=days, amount=int(amt) if amt.isdigit() else 0,
+                        method=(d.get("method") or "") if src == "tolov" else "", note=(d.get("note") or "").strip())
 
     if "limit_val" in d:
         raw = (d.get("limit_val") or "").strip().lower()
@@ -675,8 +728,12 @@ def broadcast():
         mt = request.form.get("media_type","")
         mid = request.form.get("media_file_id","").strip()
         f = request.files.get("media_file")
-        target = request.form.get("target","all")
-        tids = get_users_for_broadcast(target)
+        import payments_segments as PS
+        raw_f = request.form.get("filters")
+        if raw_f is not None:
+            tids = PS.segment_ids(PS.parse_filters(raw_f))
+        else:
+            tids = get_users_for_broadcast(request.form.get("target", "all"))
         base = f"https://api.telegram.org/bot{TOKEN}"
         sent = 0
 
@@ -708,11 +765,14 @@ def broadcast():
                 elif mt=="audio" and mid: req.post(f"{base}/sendAudio", json={"chat_id":tid,"audio":mid,"caption":text}, timeout=10)
                 elif mt=="voice" and mid: req.post(f"{base}/sendVoice", json={"chat_id":tid,"voice":mid,"caption":text}, timeout=10)
                 elif mt=="document" and mid: req.post(f"{base}/sendDocument", json={"chat_id":tid,"document":mid,"caption":text}, timeout=10)
-                elif text: req.post(f"{base}/sendMessage", json={"chat_id":tid,"text":text,"parse_mode":"HTML"}, timeout=10)
+                elif text:
+                    r = req.post(f"{base}/sendMessage", json={"chat_id":tid,"text":text,"parse_mode":"HTML"}, timeout=10)
+                    if not r.json().get("ok"):
+                        continue
                 sent += 1
             except Exception:
                 pass
-        msg = f'<div class="al">✅ {sent} ta userlarga yuborildi!</div>'
+        msg = f'<div class="al">✅ {sent} ta foydalanuvchiga yuborildi (tanlangan: {len(tids)}).</div>'
 
     topts = "".join(f'<option value="{v}">{l}</option>' for v,l in [
         ("all","Hammaga"),("premium","Premiumga"),("trial","Sinov userlarga"),
@@ -725,10 +785,15 @@ def broadcast():
     mopts = "".join(f'<option value="{v}">{l}</option>' for v,l in [
         ("","Faqat matn"),("photo","🖼 Rasm"),("video","🎬 Video"),
         ("audio","🎵 Audio"),("voice","🎤 Ovozli"),("document","📄 PDF")])
+    import payments_segments as PS
+    from admin_growth import seg_widget
+    pre = PS.preset(request.args.get("preset", ""))
+    prefill = pre[4] if pre else PS.parse_filters(request.args.get("f"))
+    widget = seg_widget(prefill)
     content = f"""<div class="tt">Xabar yuborish</div>{msg}
-    <div class="card"><div class="ch">Yangi xabar</div><div class="cb">
     <form method="POST" enctype="multipart/form-data">
-    <div class="fg"><label>Kimga?</label><select name="target">{topts}</select></div>
+    <div class="card"><div class="ch">1 · Kimga</div><div class="cb">{widget}</div></div>
+    <div class="card"><div class="ch">2 · Xabar</div><div class="cb">
     <div class="fg"><label>Matn</label><textarea name="text" rows="4" placeholder="Xabar matni..."></textarea></div>
     <div class="fg"><label>Media turi (ixtiyoriy)</label><select name="media_type">{mopts}</select></div>
     <div class="two">
@@ -736,7 +801,8 @@ def broadcast():
     <div class="fg"><label>yoki tayyor File ID (ixtiyoriy)</label><input name="media_file_id" placeholder="AgACBg..."></div>
     </div>
     <p style="font-size:12px;color:#7a8398;margin:-6px 0 14px">💡 Fayl yuklasangiz, File ID kerak emas — avtomatik yuboriladi. Media turini ham tanlashni unutmang.</p>
-    <button type="submit" class="btn bp">Yuborish</button></form></div></div>"""
+    <button type="submit" class="btn bp" onclick="return confirm('Xabar tanlangan foydalanuvchilarga yuborilsinmi?')">Yuborish</button></div></div></form>
+    <p class="muted">So'rovnoma yubormoqchi bo'lsangiz — <a href="/admin/surveys">So'rovnomalar</a> bo'limiga o'ting.</p>"""
     return pg(content, "bc")
 
 
@@ -960,6 +1026,8 @@ def bulk_premium():
         except ValueError:
             days = 60
         notify = request.form.get("notify") == "1"
+        bsrc = request.form.get("source") if request.form.get("source") in ("tolov", "sovga") else "sovga"
+        from payments_segments import add_payment
         ids = []
         for x in re.findall(r"\d{5,}", ids_txt):
             v = int(x)
@@ -973,6 +1041,7 @@ def bulk_premium():
                     create_user(tid, "", "")
                     created += 1
                 grant_access(tid, "premium_dated", days)
+                add_payment(tid, bsrc, days=days, note="Ommaviy Premium")
                 done += 1
                 if notify:
                     tg("sendMessage", chat_id=tid, text=f"🎁 Sizga {days} kunlik Premium ochildi! Suhbatdosh bilan istagancha gaplashing.")
@@ -993,6 +1062,7 @@ def bulk_premium():
       <div style="display:flex;gap:14px;align-items:center;margin-top:12px;flex-wrap:wrap">
         <label class="muted">Necha kun:</label><input name="days" type="number" value="{days}" min="1" style="width:90px">
         <label style="font-size:13px"><input type="checkbox" name="notify" value="1"> Foydalanuvchiga xabar yuborish</label>
+        <label class="muted">Manba:</label><select name="source" style="width:auto"><option value="sovga">🎁 Sovg'a</option><option value="tolov">💳 To'lov</option></select>
       </div>
       <button class="btn bp" style="margin-top:14px" onclick="return confirm('Premium berilsinmi?')">Premium berish</button>
     </div></form>"""
@@ -1124,8 +1194,9 @@ def chat_view(tid):
 # API for miniapp
 @app.route("/api/profile")
 def api_profile():
-    tid = request.args.get("telegram_id")
-    if not tid: return jsonify({"error":"no id"}), 400
+    from admin_growth import me
+    tid = me()
+    if not tid: return jsonify({"error":"auth"}), 401
     from database import get_user
     u = get_user(int(tid))
     if not u: return jsonify({"error":"not found"}), 404
@@ -1134,8 +1205,9 @@ def api_profile():
 
 @app.route("/api/learned")
 def api_learned():
-    tid = request.args.get("telegram_id")
-    if not tid: return jsonify({"error":"no id"}), 400
+    from admin_growth import me
+    tid = me()
+    if not tid: return jsonify({"error":"auth"}), 401
     from database import get_learned_summary
     try:
         return jsonify(get_learned_summary(int(tid)))
@@ -1147,3 +1219,7 @@ def api_learned():
 def api_topics():
     from database import get_topics
     return jsonify(get_topics())
+
+
+# Yangi bo'limlar: So'rovnomalar, Segmentlar, to'lov manbasi, mini ilova Lug'atlarim API
+import admin_growth  # noqa: E402,F401

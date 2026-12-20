@@ -125,6 +125,12 @@ def init():
     )""")
     c.commit()
     _seed(c)
+    # Yangi bo'limlar: to'lov manbasi/segmentlar, so'rovnomalar, lug'at takrorlash
+    from payments_segments import init_payments
+    from surveys import init_surveys
+    from words import init_words
+    init_payments(c); init_surveys(c); init_words(c)
+    c.commit()
     c.close()
 
 
@@ -349,7 +355,7 @@ def check_access(tid):
             try:
                 end = datetime.strptime(pu, "%Y-%m-%d").date()
                 if date.today() > end:
-                    update_user(tid, status="expired", premium_until=None)
+                    update_user(tid, status="expired", premium_until=None, premium_ended=str(date.today()))
                     return "expired"
             except (TypeError, ValueError):
                 pass
@@ -613,14 +619,22 @@ def record_items(tid, topic, kind, items, used_flags):
     for it, used in zip(items, used_flags):
         ru = (it.get("ru") or "").strip()
         if not ru: continue
-        r = c.execute("SELECT id FROM learned_items WHERE telegram_id=? AND kind=? AND ru=?", (tid, kind, ru)).fetchone()
+        r = c.execute("SELECT id, used_count FROM learned_items WHERE telegram_id=? AND kind=? AND ru=?", (tid, kind, ru)).fetchone()
         st = "learned" if used else "review"
+        stress = (it.get("stress") or "").strip() or None
         if r:
-            c.execute("UPDATE learned_items SET status=?, topic=?, uz=?, seen_count=seen_count+1, used_count=used_count+?, "
-                      "last_seen=datetime('now') WHERE id=?", (st, topic, it.get("uz", ""), 1 if used else 0, r["id"]))
+            c.execute("UPDATE learned_items SET status=?, topic=?, uz=COALESCE(NULLIF(?, ''), uz), "
+                      "stress=COALESCE(?, stress), seen_count=seen_count+1, used_count=used_count+?, "
+                      "last_seen=datetime('now') WHERE id=?",
+                      (st, topic, it.get("uz", ""), stress, 1 if used else 0, r["id"]))
+            iid = r["id"]
         else:
-            c.execute("INSERT INTO learned_items (telegram_id,kind,topic,ru,uz,status,seen_count,used_count) VALUES (?,?,?,?,?,?,1,?)",
-                      (tid, kind, topic, ru, it.get("uz", ""), st, 1 if used else 0))
+            iid = c.execute("INSERT INTO learned_items (telegram_id,kind,topic,ru,uz,stress,status,seen_count,used_count) "
+                            "VALUES (?,?,?,?,?,?,?,1,?)",
+                            (tid, kind, topic, ru, it.get("uz", ""), stress, st, 1 if used else 0)).lastrowid
+        if used:
+            from words import on_used
+            on_used(c, iid)
     c.commit(); c.close()
 
 def get_review_items(tid, topic, kind, limit=2):
@@ -731,6 +745,7 @@ def redeem_promo(tid, code):
     until = str(base + timedelta(days=int(p["days"])))
     c.execute("UPDATE users SET status='premium', premium_until=?, trial_notified=1 WHERE telegram_id=?", (until, tid))
     c.execute("INSERT INTO promo_redemptions (code,telegram_id,premium_until) VALUES (?,?,?)", (code, tid, until))
+    c.execute("INSERT INTO payments (telegram_id,source,days,note) VALUES (?,?,?,?)", (tid, "promo", int(p["days"]), code))
     c.execute("UPDATE promo_codes SET used=used+1 WHERE code=?", (code,))
     c.commit(); c.close()
     return "ok", {"days": int(p["days"]), "until": until}

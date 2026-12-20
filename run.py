@@ -17,7 +17,9 @@ def run_bot():
         async with app:
             await app.initialize()
             await app.start()
-            await app.updater.start_polling(drop_pending_updates=True)
+            # poll_answer (so'rovnoma javoblari) aniq so'raladi — aks holda Telegram ularni yubormasligi mumkin
+            from telegram import Update
+            await app.updater.start_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
             await asyncio.Event().wait()
     asyncio.run(_run())
 

@@ -1,0 +1,267 @@
+"""So'rovnomalar.
+
+Oqim:
+  1) Admin so'rovnoma tuzadi (taklif xabari + tugma matni + savollar) va segment tanlaydi.
+  2) «Yuborish»: segmentdagi har bir odamga FAQAT taklif xabari tugma bilan boradi (survey_recipients.status='sent').
+  3) Tugmani bosgan odamga 1-savol (Telegram poll, anonim emas) boradi -> status='joined'.
+  4) Har bir savolga javob kelgandan keyingina keyingi savol boradi. Oxirgisidan keyin -> 'done',
+     rahmat xabari va (sozlangan bo'lsa) Premium sovg'a.
+Telegram cheklovlari: savol 300 belgigacha, variantlar 2-10 ta, har biri 100 belgigacha.
+"""
+import json
+from datetime import datetime
+
+from database import db
+
+Q_MAX, OPT_MAX, OPTS_MIN, OPTS_MAX = 300, 100, 2, 10
+
+
+def init_surveys(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS surveys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT, intro_text TEXT, button_text TEXT DEFAULT 'Qatnashaman',
+        thanks_text TEXT DEFAULT '', reward_days INTEGER DEFAULT 0,
+        filters TEXT DEFAULT '{}', status TEXT DEFAULT 'draft',
+        created_at TEXT DEFAULT (datetime('now')), sent_at TEXT
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS survey_questions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        survey_id INTEGER, ord INTEGER, text TEXT, options TEXT, multi INTEGER DEFAULT 0
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS survey_recipients (
+        survey_id INTEGER, telegram_id INTEGER, status TEXT DEFAULT 'sent',
+        q_index INTEGER DEFAULT 0, rewarded INTEGER DEFAULT 0, test INTEGER DEFAULT 0,
+        sent_at TEXT DEFAULT (datetime('now')), joined_at TEXT, done_at TEXT,
+        PRIMARY KEY (survey_id, telegram_id)
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS survey_polls (
+        poll_id TEXT PRIMARY KEY, survey_id INTEGER, question_id INTEGER, telegram_id INTEGER
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS survey_answers (
+        survey_id INTEGER, question_id INTEGER, telegram_id INTEGER, options TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (survey_id, question_id, telegram_id)
+    )""")
+
+
+def validate_questions(questions):
+    """[(text, [opts], multi)] -> xatolar ro'yxati (bo'sh = hammasi joyida)."""
+    errs = []
+    if not questions:
+        errs.append("Kamida bitta savol kerak.")
+    for i, (t, opts, _m) in enumerate(questions, 1):
+        if not t.strip():
+            errs.append(f"{i}-savol matni bo'sh.")
+        if len(t) > Q_MAX:
+            errs.append(f"{i}-savol {len(t)} belgi — Telegram {Q_MAX} tagacha ruxsat beradi.")
+        if not (OPTS_MIN <= len(opts) <= OPTS_MAX):
+            errs.append(f"{i}-savolda {len(opts)} ta variant — {OPTS_MIN} dan {OPTS_MAX} tagacha bo'lishi kerak.")
+        for o in opts:
+            if len(o) > OPT_MAX:
+                errs.append(f"{i}-savol: «{o[:30]}…» varianti {len(o)} belgi — {OPT_MAX} tagacha bo'lishi kerak.")
+        if len(set(opts)) != len(opts):
+            errs.append(f"{i}-savolda bir xil variantlar bor.")
+    return errs
+
+
+def save_survey(sid, title, intro, button, thanks, reward_days, filters, questions):
+    c = db()
+    if sid:
+        c.execute("UPDATE surveys SET title=?, intro_text=?, button_text=?, thanks_text=?, reward_days=?, filters=? WHERE id=?",
+                  (title, intro, button, thanks, int(reward_days or 0), json.dumps(filters, ensure_ascii=False), sid))
+        # Javoblar savol id siga bog'langan: yuborilgan so'rovnomada savollar o'zgartirilmaydi (admin.py tekshiradi)
+        c.execute("DELETE FROM survey_questions WHERE survey_id=?", (sid,))
+    else:
+        cur = c.execute("INSERT INTO surveys (title,intro_text,button_text,thanks_text,reward_days,filters) VALUES (?,?,?,?,?,?)",
+                        (title, intro, button, thanks, int(reward_days or 0), json.dumps(filters, ensure_ascii=False)))
+        sid = cur.lastrowid
+    for i, (t, opts, multi) in enumerate(questions):
+        c.execute("INSERT INTO survey_questions (survey_id,ord,text,options,multi) VALUES (?,?,?,?,?)",
+                  (sid, i, t.strip(), json.dumps(opts, ensure_ascii=False), 1 if multi else 0))
+    c.commit(); c.close()
+    return sid
+
+
+def get_survey(sid):
+    c = db()
+    s = c.execute("SELECT * FROM surveys WHERE id=?", (sid,)).fetchone()
+    if not s:
+        c.close(); return None
+    qs = c.execute("SELECT * FROM survey_questions WHERE survey_id=? ORDER BY ord", (sid,)).fetchall()
+    c.close()
+    d = dict(s)
+    d["filters"] = json.loads(d.get("filters") or "{}")
+    d["questions"] = [dict(q, options=json.loads(q["options"])) for q in qs]
+    return d
+
+
+def list_surveys():
+    c = db()
+    rows = c.execute("""SELECT s.*,
+        (SELECT COUNT(*) FROM survey_questions q WHERE q.survey_id=s.id) AS n_q,
+        (SELECT COUNT(*) FROM survey_recipients r WHERE r.survey_id=s.id AND r.test=0) AS n_sent,
+        (SELECT COUNT(*) FROM survey_recipients r WHERE r.survey_id=s.id AND r.test=0 AND r.status IN ('joined','done')) AS n_joined,
+        (SELECT COUNT(*) FROM survey_recipients r WHERE r.survey_id=s.id AND r.test=0 AND r.status='done') AS n_done
+        FROM surveys s ORDER BY s.id DESC""").fetchall()
+    c.close()
+    return [dict(r) for r in rows]
+
+
+def survey_stats(sid):
+    """Har bir savol bo'yicha variantlar soni + so'rovnomadan keyin Premium (to'lov) olganlar."""
+    s = get_survey(sid)
+    if not s:
+        return None
+    c = db()
+    base = c.execute("""SELECT
+        SUM(CASE WHEN test=0 THEN 1 ELSE 0 END) AS sent,
+        SUM(CASE WHEN test=0 AND status IN ('joined','done') THEN 1 ELSE 0 END) AS joined,
+        SUM(CASE WHEN test=0 AND status='done' THEN 1 ELSE 0 END) AS done
+        FROM survey_recipients WHERE survey_id=?""", (sid,)).fetchone()
+    paid_after = c.execute("""SELECT COUNT(DISTINCT p.telegram_id) FROM payments p JOIN survey_recipients r
+        ON r.telegram_id=p.telegram_id AND r.survey_id=? AND r.test=0
+        WHERE p.source='tolov' AND p.created_at >= r.sent_at""", (sid,)).fetchone()[0]
+    out = {"survey": s, "sent": base["sent"] or 0, "joined": base["joined"] or 0, "done": base["done"] or 0,
+           "paid_after": paid_after, "questions": []}
+    for q in s["questions"]:
+        rows = c.execute("SELECT options FROM survey_answers WHERE survey_id=? AND question_id=? AND telegram_id IN "
+                         "(SELECT telegram_id FROM survey_recipients WHERE survey_id=? AND test=0)",
+                         (sid, q["id"], sid)).fetchall()
+        counts = [0] * len(q["options"])
+        for r in rows:
+            for x in (r["options"] or "").split(","):
+                if x.strip().isdigit() and int(x) < len(counts):
+                    counts[int(x)] += 1
+        out["questions"].append({"q": q, "total": len(rows), "counts": counts})
+    c.close()
+    return out
+
+
+def answer_rows(sid):
+    """CSV uchun: har bir qatnashchi — har bir savolga javobi matn ko'rinishida."""
+    s = get_survey(sid)
+    c = db()
+    recips = c.execute("""SELECT r.telegram_id, r.status, u.name, u.username FROM survey_recipients r
+        LEFT JOIN users u ON u.telegram_id=r.telegram_id WHERE r.survey_id=? AND r.test=0 AND r.status IN ('joined','done')""",
+                       (sid,)).fetchall()
+    ans = {}
+    for a in c.execute("SELECT * FROM survey_answers WHERE survey_id=?", (sid,)).fetchall():
+        ans[(a["telegram_id"], a["question_id"])] = a["options"]
+    c.close()
+    head = ["Telegram ID", "Ism", "Username", "Holat"] + [q["text"] for q in s["questions"]]
+    rows = []
+    for r in recips:
+        row = [r["telegram_id"], r["name"] or "", r["username"] or "", r["status"]]
+        for q in s["questions"]:
+            v = ans.get((r["telegram_id"], q["id"]))
+            row.append("; ".join(q["options"][int(x)] for x in (v or "").split(",") if x.isdigit() and int(x) < len(q["options"])))
+        rows.append(row)
+    return head, rows
+
+
+def set_status(sid, status):
+    c = db()
+    c.execute("UPDATE surveys SET status=?, sent_at=COALESCE(sent_at, CASE WHEN ?='sending' THEN datetime('now') END) WHERE id=?",
+              (status, status, sid))
+    c.commit(); c.close()
+
+
+def add_recipient(sid, tid, test=False):
+    """True — yangi qo'shildi (taklif yuborish kerak). Bir odamga bitta so'rovnoma bir marta."""
+    c = db()
+    if test:
+        # Sinov: avvalgi sinov javoblari o'chadi, qaytadan boshlash mumkin
+        c.execute("DELETE FROM survey_answers WHERE survey_id=? AND telegram_id=? AND telegram_id IN "
+                  "(SELECT telegram_id FROM survey_recipients WHERE survey_id=? AND telegram_id=? AND test=1)", (sid, tid, sid, tid))
+        c.execute("DELETE FROM survey_recipients WHERE survey_id=? AND telegram_id=? AND test=1", (sid, tid))
+    cur = c.execute("INSERT OR IGNORE INTO survey_recipients (survey_id, telegram_id, test) VALUES (?,?,?)", (sid, tid, 1 if test else 0))
+    c.commit(); c.close()
+    return cur.rowcount > 0
+
+
+def remove_recipient(sid, tid):
+    """Taklif yetib bormadi (bot bloklangan va h.k.) — sanoqqa kirmasin."""
+    c = db()
+    c.execute("DELETE FROM survey_recipients WHERE survey_id=? AND telegram_id=? AND status='sent'", (sid, tid))
+    c.commit(); c.close()
+
+
+def join(sid, tid):
+    """Tugma bosildi. Natija: ('ok', 1-savol) | ('already', joriy savol yoki None) | ('closed'|'none'|'not_invited', None)."""
+    s = get_survey(sid)
+    if not s or not s["questions"]:
+        return "none", None
+    c = db()
+    r = c.execute("SELECT * FROM survey_recipients WHERE survey_id=? AND telegram_id=?", (sid, tid)).fetchone()
+    if not r:
+        c.close(); return "not_invited", None
+    if s["status"] == "stopped" and not r["test"]:
+        c.close(); return "closed", None
+    if r["status"] != "sent":
+        c.close()
+        if r["status"] == "done":
+            return "done", None
+        return "already", s["questions"][r["q_index"]] if r["q_index"] < len(s["questions"]) else None
+    c.execute("UPDATE survey_recipients SET status='joined', joined_at=datetime('now'), q_index=0 WHERE survey_id=? AND telegram_id=?",
+              (sid, tid))
+    c.commit(); c.close()
+    return "ok", s["questions"][0]
+
+
+def remember_poll(poll_id, sid, qid, tid):
+    c = db()
+    c.execute("INSERT OR REPLACE INTO survey_polls VALUES (?,?,?,?)", (str(poll_id), sid, qid, tid))
+    c.commit(); c.close()
+
+
+def record_answer(poll_id, tid, option_ids):
+    """Poll javobi. Natija: (survey, keyingi_savol | None, tugadimi). Noma'lum poll — (None, None, False).
+    Javob qaytarib olinsa (option_ids bo'sh) — javob o'chadi, keyingi savol yuborilmaydi."""
+    c = db()
+    p = c.execute("SELECT * FROM survey_polls WHERE poll_id=?", (str(poll_id),)).fetchone()
+    if not p or p["telegram_id"] != tid:
+        c.close(); return None, None, False
+    sid, qid = p["survey_id"], p["question_id"]
+    if not option_ids:
+        c.execute("DELETE FROM survey_answers WHERE survey_id=? AND question_id=? AND telegram_id=?", (sid, qid, tid))
+        c.commit(); c.close(); return None, None, False
+    c.execute("INSERT OR REPLACE INTO survey_answers (survey_id,question_id,telegram_id,options) VALUES (?,?,?,?)",
+              (sid, qid, tid, ",".join(str(int(x)) for x in option_ids)))
+    c.commit(); c.close()
+    s = get_survey(sid)
+    ids = [q["id"] for q in s["questions"]]
+    if qid not in ids:
+        return s, None, False
+    idx = ids.index(qid)
+    c = db()
+    r = c.execute("SELECT * FROM survey_recipients WHERE survey_id=? AND telegram_id=?", (sid, tid)).fetchone()
+    if not r:
+        c.close(); return s, None, False
+    # Faqat joriy savolga javob keyingisini ochadi (eski poll'ni qayta bosish ikki marta yubormasin)
+    if r["status"] == "done" or idx != r["q_index"]:
+        c.close(); return s, None, False
+    if idx + 1 < len(ids):
+        c.execute("UPDATE survey_recipients SET q_index=? WHERE survey_id=? AND telegram_id=?", (idx + 1, sid, tid))
+        c.commit(); c.close()
+        return s, s["questions"][idx + 1], False
+    c.execute("UPDATE survey_recipients SET status='done', done_at=datetime('now'), q_index=? WHERE survey_id=? AND telegram_id=?",
+              (len(ids), sid, tid))
+    c.commit(); c.close()
+    return s, None, True
+
+
+def take_reward(sid, tid):
+    """Sovg'ani bir marta beradi. Natija: tugash sanasi | 'permanent' | None (sovg'a yo'q yoki berilgan)."""
+    s = get_survey(sid)
+    if not s or not s["reward_days"]:
+        return None
+    from payments_segments import extend_premium, add_payment
+    c = db()
+    r = c.execute("SELECT rewarded, test FROM survey_recipients WHERE survey_id=? AND telegram_id=?", (sid, tid)).fetchone()
+    if not r or r["rewarded"] or r["test"]:
+        c.close(); return None
+    c.execute("UPDATE survey_recipients SET rewarded=1 WHERE survey_id=? AND telegram_id=?", (sid, tid))
+    until = extend_premium(tid, s["reward_days"], c=c)
+    add_payment(tid, "sovga", days=s["reward_days"], note=f"So'rovnoma: {s['title']}", c=c)
+    c.commit(); c.close()
+    return until or "permanent"

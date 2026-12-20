@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Suhbatdosh</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Noto+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 <style>
 :root{
   --primary:#1f54e0; --primary-light:#2f63ee; --dark:#15347e;
@@ -76,6 +76,31 @@ svg{display:block}
 .plan.best{border:2px solid #e8890c}
 .badge{position:absolute;top:-11px;left:18px;background:linear-gradient(150deg,#f7c948,#e8890c);color:#3b2400;font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px}
 .empty{padding:24px;text-align:center;color:var(--muted);font-weight:600}
+.badge-n{font-size:13px;font-weight:800;color:#fff;background:#d9480f;min-width:28px;height:28px;border-radius:14px;display:flex;align-items:center;justify-content:center;padding:0 7px}
+.stat3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat3 .card{padding:14px;border-radius:18px}.stat3 b{display:block;font-size:24px;font-weight:800}.stat3 span{font-size:13px;color:var(--muted);font-weight:600}
+.search{display:flex;align-items:center;gap:10px;height:48px;border-radius:14px;background:#fff;border:1px solid var(--border);padding:0 14px}
+.search input{flex:1;border:0;outline:none;font:500 15px Inter,sans-serif;color:var(--dark);background:none;min-width:0}
+.wt{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:14px;padding:0 16px;min-height:76px;background:#fff;border:1px solid var(--border);border-radius:20px;box-shadow:0 4px 12px rgba(20,45,100,.06)}
+.wt .lt{width:48px;height:48px;border-radius:14px;background:var(--blue-soft);color:var(--primary);font-size:20px;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+.wt .tx{flex:1;min-width:0}.wt .tt{font-size:18px;font-weight:800}.wt .ss{font-size:13px;font-weight:600;color:var(--muted);margin-top:2px}
+.wl{background:#fff;border:1px solid var(--border);border-radius:22px;overflow:hidden;box-shadow:0 4px 12px rgba(20,45,100,.06)}
+.wr{display:flex;align-items:center;gap:10px;min-height:64px;padding:0 8px 0 16px;border-bottom:1px solid #eef2fa}
+.wr:last-child{border-bottom:0}.wr .ru{font-family:'Noto Sans',Arial,sans-serif;font-size:18px;font-weight:700}
+.wr .uz{font-size:14px;font-weight:500;color:var(--muted)}
+.pill{font-size:12px;font-weight:700;padding:4px 8px;border-radius:999px;white-space:nowrap}
+.pill.ok{color:#0e6b5a;background:#e3f6ef}.pill.rv{color:#a34700;background:#fff1e0}
+.spk{all:unset;cursor:pointer;width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none;border-radius:22px}
+.opt{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:14px;width:100%;min-height:72px;padding:0 16px;border-radius:18px;background:#fff;border:1px solid var(--border)}
+.opt.on{border:2px solid var(--primary)}
+.dot{width:22px;height:22px;border-radius:11px;border:2px solid #a9b3c8;box-sizing:border-box;flex:none}.opt.on .dot{border:7px solid var(--primary)}
+.seg3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.seg3 button{all:unset;box-sizing:border-box;cursor:pointer;min-height:64px;border-radius:16px;background:#fff;border:1px solid var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center}
+.seg3 button.on{border:2px solid var(--primary)}.seg3 b{font-size:15px;font-weight:800}.seg3 span{font-size:12px;font-weight:600;color:var(--muted)}
+.ans{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;min-height:60px;padding:8px 14px;border-radius:18px;background:#fff;border:1px solid var(--border);font-size:17px;font-weight:700;text-align:center;width:100%}
+.ans.good{border:2px solid #0e8a73;background:#e3f6ef;color:#0a5c4d}.ans.bad{border:2px solid #c2410c;background:#fff1ea;color:#9a3412}
+.bar{flex:1;height:10px;background:#dbe3f6;border-radius:5px;overflow:hidden}.bar i{display:block;height:10px;background:var(--primary);border-radius:5px}
+.ghost{all:unset;box-sizing:border-box;cursor:pointer;text-align:center;width:100%;min-height:52px;line-height:52px;border-radius:18px;background:#fff;border:1px solid #d5def2;color:var(--primary);font-size:16px;font-weight:800}
 </style>
 </head>
 <body>
@@ -155,15 +180,25 @@ svg{display:block}
       <div class="ava" id="pAva">Z</div>
       <div><div class="nm" id="pName">Do'stim</div><div class="sub" id="pSub">Seriya: 0 kun</div></div>
     </div>
+    <button class="row hero" onclick="openWords()" style="min-height:96px">
+      <div class="ico glass"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5M9 8h6M9 12h4"/></svg></div>
+      <div class="tx"><div class="tt">Lug'atlarim</div><div class="ss" id="pWords">Suhbatda ishlatgan so'zlaringiz</div></div>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+    </button>
+    <button class="row" onclick="openReviewSetup()">
+      <div class="ico soft"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#1f54e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></div>
+      <div class="tx"><div class="tt">So'zlarni takrorlash</div><div class="ss" id="pDue">Test orqali eslab qoling</div></div>
+      <span class="badge-n" id="pDueN" style="display:none">0</span>
+    </button>
     <button class="row gold" id="premRow" onclick="show('s-premium')" style="border:none;min-height:96px">
       <div class="ico" style="background:rgba(255,255,255,.45)"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#3b2400" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></div>
       <div class="tx"><div class="tt" id="premTitle">Premium</div><div class="ss" id="premSub" style="color:#5a3a00">Cheksiz suhbat</div></div>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b2400" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
     </button>
-    <button class="row hero" onclick="show('s-results')">
-      <div class="ico glass"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V10M12 20V4M19 20v-7"/></svg></div>
+    <button class="row" onclick="show('s-results')">
+      <div class="ico soft"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#1f54e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V10M12 20V4M19 20v-7"/></svg></div>
       <div class="tx"><div class="tt">Natijalarim</div><div class="ss">Seriya va holatingiz</div></div>
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1f54e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
     </button>
     <button class="row" onclick="show('s-help')">
       <div class="ico soft"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#1f54e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></svg></div>
@@ -199,6 +234,85 @@ svg{display:block}
     <div class="card stat"><b id="rLast" style="font-size:20px">—</b><span>oxirgi faollik</span></div>
   </section>
 
+  <!-- LUG'ATLARIM: faqat mavzular -->
+  <section class="screen" id="s-words">
+    <button class="back" onclick="show('s-profile')">← Profil</button>
+    <div><h1>Lug'atlarim</h1><div class="sub" style="margin-top:6px;line-height:1.45">Suhbatda ishlatgan so'zlaringiz mavzular bo'yicha. Mavzuni bosing — so'zlari ochiladi.</div></div>
+    <div class="stat3">
+      <div class="card"><b id="wW">0</b><span>so'z</span></div>
+      <div class="card"><b id="wP">0</b><span>ibora</span></div>
+      <div class="card"><b id="wT">0</b><span>mavzu</span></div>
+    </div>
+    <label class="search">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5b6785" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="wQ" aria-label="Qidirish" placeholder="So'z qidirish — barcha mavzulardan" autocomplete="off">
+    </label>
+    <div id="wList" style="display:flex;flex-direction:column;gap:10px"></div>
+    <button class="cta" id="wGo" onclick="openReviewSetup()">Takrorlash mashqi</button>
+  </section>
+
+  <!-- MAVZU ICHIDA -->
+  <section class="screen" id="s-wtopic">
+    <button class="back" onclick="show('s-words')">← Lug'atlarim</button>
+    <div><h1 id="wtTitle">Mavzu</h1><div class="sub" id="wtSub" style="margin-top:6px;font-weight:600"></div></div>
+    <div style="display:flex;gap:8px"><button class="tab on" id="wtTw" onclick="wtKind('word')">So'zlar</button><button class="tab" id="wtTp" onclick="wtKind('phrase')">Iboralar</button></div>
+    <div class="wl" id="wtList"></div>
+    <button class="cta" onclick="openReviewSetup(CUR_TOPIC)">Shu mavzuni takrorlash</button>
+    <button class="ghost" onclick="talkTopic()">Shu mavzuda botda gaplashish</button>
+  </section>
+
+  <!-- TAKRORLASH: sozlash -->
+  <section class="screen" id="s-rstart">
+    <button class="back" onclick="show(RBACK)">← Orqaga</button>
+    <div><h1>So'zlarni takrorlash</h1><div class="sub" style="margin-top:6px;line-height:1.45">Qisqa test: so'zni ko'rasiz, to'g'ri tarjimasini tanlaysiz. Xato qilgan so'zlar tezroq qaytadi.</div></div>
+    <div style="font-size:17px;font-weight:800;margin-top:4px">Qaysi so'zlar?</div>
+    <div id="rScope" style="display:flex;flex-direction:column;gap:10px"></div>
+    <div style="font-size:17px;font-weight:800;margin-top:4px">Mashq turi</div>
+    <div class="seg3" id="rMode">
+      <button data-m="ru_uz" class="on"><b>RU → UZ</b><span>tarjima</span></button>
+      <button data-m="uz_ru"><b>UZ → RU</b><span>eslash</span></button>
+      <button data-m="listen"><b>Tinglab</b><span>ovozdan</span></button>
+    </div>
+    <div style="font-size:17px;font-weight:800;margin-top:4px">Nechta savol?</div>
+    <div class="seg3" id="rN"><button data-n="10" class="on"><b>10</b></button><button data-n="20"><b>20</b></button><button data-n="30"><b>30</b></button></div>
+    <button class="cta" id="rStart" onclick="startQuiz()">Boshlash</button>
+  </section>
+
+  <!-- TAKRORLASH: savol -->
+  <section class="screen" id="s-rq">
+    <div style="display:flex;align-items:center;gap:8px">
+      <button class="spk" aria-label="Mashqni yopish" onclick="quitQuiz()" style="margin-left:-10px"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#15347e" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div class="bar"><i id="qBar" style="width:0"></i></div>
+      <b id="qNum" style="font-size:14px">1 / 10</b>
+    </div>
+    <div class="card" style="padding:28px 20px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center">
+      <span class="sub" id="qTopic" style="font-size:13px;font-weight:700"></span>
+      <div id="qWord" style="font-family:'Noto Sans',Arial,sans-serif;font-size:36px;font-weight:800;line-height:1.15;word-break:break-word"></div>
+      <button class="spk" id="qSpk" aria-label="Tinglash" style="background:var(--blue-soft);width:52px;height:52px;border-radius:26px" onclick="say(Q[QI].ru)"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1f54e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h4l5 4V6L8 10zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
+    </div>
+    <div style="font-size:16px;font-weight:700;text-align:center" id="qAsk">To'g'ri tarjimasini tanlang</div>
+    <div id="qOpts" style="display:flex;flex-direction:column;gap:10px"></div>
+    <div id="qFb" class="card" style="display:none;padding:14px 16px;border:0"></div>
+    <button class="cta" id="qNext" style="display:none" onclick="nextQ()">Keyingisi</button>
+  </section>
+
+  <!-- TAKRORLASH: natija -->
+  <section class="screen" id="s-rres">
+    <div class="card" style="padding:28px 20px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;margin-top:12px">
+      <div id="resRing" role="img" style="width:132px;height:132px;border-radius:66px;display:flex;align-items:center;justify-content:center">
+        <div style="width:108px;height:108px;border-radius:54px;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center"><b id="resN" style="font-size:30px;font-weight:800">0 / 0</b><span class="sub" style="font-size:13px;font-weight:700">to'g'ri</span></div>
+      </div>
+      <h1 id="resH" style="font-size:24px">Zo'r natija!</h1>
+      <div class="sub" id="resP" style="font-size:15px;line-height:1.45"></div>
+    </div>
+    <div id="resWrongBox" style="display:flex;flex-direction:column;gap:10px">
+      <div style="font-size:17px;font-weight:800">Xato qilganlaringiz</div>
+      <div class="wl" id="resWrong"></div>
+    </div>
+    <button class="cta" id="resRetry" onclick="retryWrong()">Xatolarni qayta ishlash</button>
+    <button class="ghost" onclick="openWords()">Lug'atlarimga qaytish</button>
+  </section>
+
   <!-- YORDAM -->
   <section class="screen" id="s-help">
     <button class="back" onclick="show('s-profile')">← Orqaga</button>
@@ -230,7 +344,7 @@ function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){retu
 
 function show(id){
   document.querySelectorAll('.screen').forEach(function(s){ s.classList.toggle('on', s.id===id); });
-  var inProfile = (id==='s-profile'||id==='s-results'||id==='s-help'||id==='s-premium');
+  var inProfile = ['s-profile','s-results','s-help','s-premium','s-words','s-wtopic','s-rstart','s-rq','s-rres'].indexOf(id) >= 0;
   document.getElementById('n-home').classList.toggle('on', !inProfile);
   document.getElementById('n-profile').classList.toggle('on', inProfile);
   window.scrollTo(0,0);
@@ -253,9 +367,16 @@ function send(obj){
 
 var STATUS = {trial:'Sinov', premium:'Premium', expired:'Tugagan', blocked:'Bloklangan'};
 
+var INIT = (tg && tg.initData) || '';
+function api(path, opts){
+  opts = opts || {}; opts.headers = Object.assign({'X-Init-Data': INIT}, opts.headers || {});
+  return fetch(path, opts).then(function(r){ if(!r.ok) throw new Error(r.status); return r; });
+}
+function apiJ(path, opts){ return api(path, opts).then(function(r){ return r.json(); }); }
+
 function loadProfile(){
-  if (!uid) return;
-  fetch('/api/profile?telegram_id='+encodeURIComponent(uid)).then(function(r){return r.ok?r.json():null;}).then(function(u){
+  if (!INIT) return;
+  apiJ('/api/me').then(function(u){
     if (!u) return;
     var name = u.name || "Do'stim";
     var streak = (u.streak||0)+' kun';
@@ -267,8 +388,12 @@ function loadProfile(){
     if (u.status === 'premium') {
       document.getElementById('promo').style.display = 'none';
       document.getElementById('premTitle').textContent = 'Premium faol';
-      document.getElementById('premSub').textContent = 'Cheksiz suhbatdan foydalanyapsiz';
+      document.getElementById('premSub').textContent = u.premium_until ? (fmtDate(u.premium_until)+' gacha') : 'Cheksiz suhbatdan foydalanyapsiz';
     }
+    if (u.words || u.phrases) document.getElementById('pWords').textContent = u.words+" so'z · "+u.phrases+' ibora · '+u.topics+' mavzu';
+    DUE = u.due || 0;
+    document.getElementById('pDue').textContent = DUE ? ('Bugun '+DUE+" ta so'z kutyapti") : "Test orqali eslab qoling";
+    var b = document.getElementById('pDueN'); b.textContent = DUE; b.style.display = DUE ? 'flex' : 'none';
     document.getElementById('rStreak').textContent = u.streak||0;
     document.getElementById('rStatus').textContent = STATUS[u.status] || u.status || '—';
     document.getElementById('rLast').textContent = u.last_active || '—';
@@ -327,6 +452,183 @@ function loadTopics(){
   }).catch(function(){
     document.getElementById('topicList').innerHTML = '<div class="card empty">Mavzularni yuklab bo\'lmadi</div>';
   });
+}
+
+// ===== LUG'ATLARIM =====
+var DUE = 0, WS = null, CUR_TOPIC = null, CUR_T = null, WT_KIND = 'word', RBACK = 's-profile';
+function fmtDate(d){ var p = String(d).split('-'); return p.length===3 ? p[2]+'.'+p[1]+'.'+p[0] : d; }
+function openWords(){
+  show('s-words');
+  var list = document.getElementById('wList');
+  list.innerHTML = '<div class="card empty">Yuklanmoqda…</div>';
+  apiJ('/api/me/words').then(function(d){
+    WS = d;
+    document.getElementById('wW').textContent = d.words;
+    document.getElementById('wP').textContent = d.phrases;
+    document.getElementById('wT').textContent = d.topics.length;
+    document.getElementById('wGo').style.display = (d.words + d.phrases) ? '' : 'none';
+    renderTopicsW();
+  }).catch(function(){ list.innerHTML = '<div class="card empty">Ochib bo\'lmadi. Ilovani bot ichidan oching.</div>'; });
+}
+function renderTopicsW(){
+  var list = document.getElementById('wList');
+  if (!WS.topics.length){
+    list.innerHTML = '<div class="card empty" style="line-height:1.5">Hali so\'z yo\'q.<br>Botda suhbatlashing va «🏁 Yakunlash» ni bosing — ishlatgan so\'zlaringiz shu yerga o\'zi qo\'shiladi.</div>';
+    return;
+  }
+  list.innerHTML = WS.topics.map(function(t, i){
+    var sub = (t.label ? t.label+' · ' : '') + t.words+" so'z" + (t.phrases ? ' · '+t.phrases+' ibora' : '');
+    return '<button class="wt" data-i="'+i+'"><div class="lt">'+esc(t.title.charAt(0).toUpperCase())+'</div>'
+      +'<div class="tx"><div class="tt">'+esc(t.title)+'</div><div class="ss">'+esc(sub)+'</div></div>'
+      +'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5b6785" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>';
+  }).join('');
+  list.querySelectorAll('.wt').forEach(function(b){ b.onclick = function(){ openTopic(WS.topics[+b.dataset.i].key); }; });
+}
+var qT = null;
+document.getElementById('wQ').addEventListener('input', function(){
+  var q = this.value.trim(); clearTimeout(qT);
+  if (!q){ if (WS) renderTopicsW(); return; }
+  qT = setTimeout(function(){
+    apiJ('/api/me/words?q='+encodeURIComponent(q)).then(function(d){
+      var list = document.getElementById('wList');
+      list.innerHTML = d.results.length ? '<div class="wl">'+d.results.map(function(it){ return wordRow(it, it.topic); }).join('')+'</div>'
+        : '<div class="card empty">Topilmadi</div>';
+      bindSpk(list);
+    });
+  }, 250);
+});
+function wordRow(it, extra){
+  var pill = it.review ? '<span class="pill rv">takrorlang</span>' : '<span class="pill ok">'+it.used+' marta</span>';
+  return '<div class="wr"><div style="flex:1;min-width:0"><div class="ru">'+esc(it.ru)+'</div><div class="uz">'+esc(it.uz)+(extra ? ' · '+esc(extra) : '')+'</div></div>'
+    + pill + '<button class="spk" aria-label="Tinglash" data-say="'+esc(it.ru)+'"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1f54e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h4l5 4V6L8 10zM16 9a4 4 0 0 1 0 6"/></svg></button></div>';
+}
+function bindSpk(root){ root.querySelectorAll('[data-say]').forEach(function(b){ b.onclick = function(){ say(b.getAttribute('data-say')); }; }); }
+function openTopic(key){
+  CUR_TOPIC = key; show('s-wtopic');
+  document.getElementById('wtList').innerHTML = '<div class="empty">Yuklanmoqda…</div>';
+  apiJ('/api/me/words/topic?t='+encodeURIComponent(key)).then(function(d){
+    CUR_T = d;
+    var nw = d.items.filter(function(x){return x.kind==='word';}).length, np = d.items.length - nw;
+    document.getElementById('wtTitle').textContent = d.title;
+    document.getElementById('wtSub').textContent = (d.label ? d.label+' · ' : '') + nw+" so'z · "+np+' ibora';
+    document.getElementById('wtTw').textContent = "So'zlar · "+nw;
+    document.getElementById('wtTp').textContent = 'Iboralar · '+np;
+    wtKind(nw ? 'word' : 'phrase');
+  });
+}
+function wtKind(k){
+  WT_KIND = k;
+  document.getElementById('wtTw').classList.toggle('on', k==='word');
+  document.getElementById('wtTp').classList.toggle('on', k==='phrase');
+  var items = (CUR_T ? CUR_T.items : []).filter(function(x){ return x.kind===k; });
+  var box = document.getElementById('wtList');
+  box.innerHTML = items.length ? items.map(function(it){ return wordRow(it); }).join('') : '<div class="empty">Bu yerda hali yo\'q</div>';
+  bindSpk(box);
+}
+function talkTopic(){ if (CUR_T) openBot(CUR_T.start); }
+function openBot(payload){
+  var url = 'https://t.me/' + BOT + '?start=' + payload;
+  if (tg && tg.openTelegramLink) { tg.openTelegramLink(url); setTimeout(function(){ try{ tg.close(); }catch(e){} }, 350); }
+  else { window.location.href = url; }
+}
+
+// ===== OVOZ =====
+var AUD = {};
+function say(text){
+  text = String(text||'').replace(/\u0301/g,'');
+  if (!text) return;
+  if (AUD[text]) { AUD[text].currentTime = 0; AUD[text].play(); return; }
+  api('/api/me/tts?t='+encodeURIComponent(text)).then(function(r){ return r.blob(); }).then(function(b){
+    var a = new Audio(URL.createObjectURL(b)); AUD[text] = a; a.play();
+  }).catch(function(){
+    try { var u = new SpeechSynthesisUtterance(text); u.lang = 'ru-RU'; speechSynthesis.speak(u); } catch(e){}
+  });
+}
+
+// ===== TAKRORLASH =====
+var R = {scope:'due', topic:null, mode:'ru_uz', n:10}, Q = [], QI = 0, WRONG = [], RIGHT = 0;
+function openReviewSetup(topic){
+  RBACK = document.querySelector('.screen.on').id === 's-wtopic' ? 's-wtopic' : (document.querySelector('.screen.on').id === 's-words' ? 's-words' : 's-profile');
+  R.topic = topic || null;
+  R.scope = topic ? 'topic' : (DUE ? 'due' : 'all');
+  var total = WS ? WS.words + WS.phrases : null;
+  var opts = [];
+  if (topic && CUR_T) opts.push(['topic', CUR_T.title, "Shu mavzuning so'zlari", CUR_T.items.length]);
+  opts.push(['due', 'Eslash vaqti kelganlar', "Unutila boshlagan so'zlar", DUE]);
+  opts.push(['all', "Barcha so'zlarim", 'Aralash, hamma mavzulardan', total]);
+  var box = document.getElementById('rScope');
+  box.innerHTML = opts.map(function(o){
+    return '<button class="opt'+(o[0]===R.scope?' on':'')+'" data-s="'+o[0]+'"><span class="dot"></span><span style="flex:1;text-align:left"><b style="display:block;font-size:16px;font-weight:800">'+esc(o[1])+'</b><span class="sub" style="font-size:13px">'+esc(o[2])+'</span></span>'+(o[3]!=null?'<b style="font-size:16px">'+o[3]+'</b>':'')+'</button>';
+  }).join('');
+  box.querySelectorAll('.opt').forEach(function(b){ b.onclick = function(){ R.scope = b.dataset.s; box.querySelectorAll('.opt').forEach(function(x){ x.classList.toggle('on', x===b); }); }; });
+  show('s-rstart');
+}
+document.querySelectorAll('#rMode button').forEach(function(b){ b.onclick = function(){ R.mode = b.dataset.m; document.querySelectorAll('#rMode button').forEach(function(x){ x.classList.toggle('on', x===b); }); }; });
+document.querySelectorAll('#rN button').forEach(function(b){ b.onclick = function(){ R.n = +b.dataset.n; document.querySelectorAll('#rN button').forEach(function(x){ x.classList.toggle('on', x===b); }); }; });
+function startQuiz(){
+  var btn = document.getElementById('rStart'); btn.textContent = 'Tayyorlanmoqda…';
+  var u = '/api/me/quiz?scope='+R.scope+'&mode='+R.mode+'&n='+R.n + (R.scope==='topic' && R.topic ? '&t='+encodeURIComponent(R.topic) : '');
+  apiJ(u).then(function(d){
+    btn.textContent = 'Boshlash';
+    if (!d.questions.length){
+      alert(R.scope==='due' ? "Bugun takrorlash kerak bo'lgan so'z yo'q. «Barcha so'zlarim» ni tanlang." : "Hali so'z yo'q — avval botda suhbatlashing.");
+      return;
+    }
+    Q = d.questions; QI = 0; WRONG = []; RIGHT = 0; drawQ(); show('s-rq');
+  }).catch(function(){ btn.textContent = 'Boshlash'; });
+}
+function drawQ(){
+  var q = Q[QI], listen = q.mode === 'listen';
+  document.getElementById('qBar').style.width = Math.round(100*QI/Q.length)+'%';
+  document.getElementById('qNum').textContent = (QI+1)+' / '+Q.length;
+  document.getElementById('qTopic').textContent = q.topic || '';
+  document.getElementById('qWord').textContent = listen ? 'Tinglang' : q.prompt;
+  document.getElementById('qWord').style.fontFamily = q.mode==='uz_ru' ? 'Inter,sans-serif' : "'Noto Sans',Arial,sans-serif";
+  document.getElementById('qSpk').style.display = q.mode==='uz_ru' ? 'none' : 'flex';
+  document.getElementById('qAsk').textContent = q.mode==='uz_ru' ? 'Ruschasini tanlang' : (listen ? 'Eshiting va tarjimasini tanlang' : "To'g'ri tarjimasini tanlang");
+  document.getElementById('qFb').style.display = 'none';
+  document.getElementById('qNext').style.display = 'none';
+  var box = document.getElementById('qOpts');
+  box.innerHTML = q.options.map(function(o, i){ return '<button class="ans" data-i="'+i+'" style="'+(q.mode==='uz_ru'?"font-family:'Noto Sans',Arial,sans-serif":'')+'">'+esc(o)+'</button>'; }).join('');
+  box.querySelectorAll('.ans').forEach(function(b){ b.onclick = function(){ pick(+b.dataset.i); }; });
+  if (listen) say(q.ru);
+}
+function pick(i){
+  var q = Q[QI], ok = i === q.answer, btns = document.querySelectorAll('#qOpts .ans');
+  if (btns[0].disabled) return;
+  btns.forEach(function(b, j){ b.disabled = true; if (j===q.answer) b.classList.add('good'); else if (j===i) b.classList.add('bad'); });
+  btns[q.answer].insertAdjacentHTML('afterbegin', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0a5c4d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>');
+  if (ok) RIGHT++; else WRONG.push({q: q, picked: q.options[i]});
+  api('/api/me/review', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: q.id, correct: ok})}).catch(function(){});
+  var fb = document.getElementById('qFb');
+  fb.style.display = 'block';
+  fb.style.background = ok ? '#e3f6ef' : '#fff1ea';
+  fb.innerHTML = '<div style="font-size:16px;font-weight:800;color:'+(ok?'#0a5c4d':'#9a3412')+'">'+(ok?"To'g'ri!":"Xato")+'</div>'
+    + '<div style="font-size:14px;font-weight:600;color:#33415c;margin-top:4px;font-family:\'Noto Sans\',Arial,sans-serif">'+esc(q.ru)+' — '+esc(q.mode==='uz_ru' ? q.prompt : q.options[q.answer])+'</div>';
+  if (q.mode !== 'uz_ru' && q.mode !== 'listen') say(q.ru);
+  var nx = document.getElementById('qNext'); nx.style.display = 'block'; nx.textContent = QI+1 < Q.length ? 'Keyingisi' : 'Natijani ko\'rish';
+}
+function nextQ(){ QI++; if (QI < Q.length) drawQ(); else showResult(); }
+function quitQuiz(){ if (QI===0 || confirm("Mashq to'xtatilsinmi? Javob berganlaringiz saqlanadi.")) openWords(); }
+function showResult(){
+  var n = Q.length, p = Math.round(100*RIGHT/n);
+  document.getElementById('resN').textContent = RIGHT+' / '+n;
+  document.getElementById('resRing').style.background = 'conic-gradient(#1f54e0 0 '+p+'%, #dbe3f6 '+p+'% 100%)';
+  document.getElementById('resRing').setAttribute('aria-label', n+' tadan '+RIGHT+' tasi to\'g\'ri');
+  document.getElementById('resH').textContent = p >= 80 ? "Zo'r natija!" : (p >= 50 ? 'Yaxshi!' : 'Davom eting!');
+  document.getElementById('resP').textContent = WRONG.length
+    ? WRONG.length+" ta so'zni ertaga yana so'raymiz. To'g'ri topganlaringiz bir necha kundan keyin qaytadi."
+    : "Hammasi to'g'ri! Bu so'zlar bir necha kundan keyin yana qaytadi.";
+  document.getElementById('resWrongBox').style.display = WRONG.length ? 'flex' : 'none';
+  document.getElementById('resRetry').style.display = WRONG.length ? 'block' : 'none';
+  document.getElementById('resWrong').innerHTML = WRONG.map(function(w){
+    return '<div style="padding:14px 16px;border-bottom:1px solid #eef2fa"><div style="font-family:\'Noto Sans\',Arial,sans-serif;font-size:17px;font-weight:800">'+esc(w.q.ru)+' — '+esc(w.q.mode==='uz_ru' ? w.q.prompt : w.q.options[w.q.answer])+'</div>'
+      + '<div style="font-size:13px;font-weight:600;color:#a1361f">Siz tanladingiz: '+esc(w.picked)+'</div></div>';
+  }).join('');
+  show('s-rres'); loadProfile();
+}
+function retryWrong(){
+  Q = WRONG.map(function(w){ return w.q; }); QI = 0; WRONG = []; RIGHT = 0; drawQ(); show('s-rq');
 }
 
 loadProfile(); loadTopics();

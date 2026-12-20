@@ -9,7 +9,7 @@ from telegram import (Update, InlineKeyboardButton, InlineKeyboardMarkup,
                       ReplyKeyboardMarkup, KeyboardButton, WebAppInfo)
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
-    CallbackQueryHandler, filters, ContextTypes
+    CallbackQueryHandler, PollAnswerHandler, filters, ContextTypes
 )
 from database import (
     get_user, create_user, check_access, inc_msg,
@@ -20,6 +20,8 @@ from database import (
     record_items, get_review_items, get_seen_ru, get_learned_summary,
     redeem_promo, trial_enabled, never_had_access, NO_ACCESS_TEXT,
 )
+from payments_segments import mark_denied
+import surveys as SV
 from lesson_api import (get_lesson, get_lesson_filled, get_week_lessons, build_daily_prompt, build_exam_prompt,
                         pick_daily_targets, daily_topic_key, get_topic_lesson, topic_level)
 
@@ -333,12 +335,20 @@ async def send_premium_offer(message):
 async def check(update, tid):
     a = check_access(tid)
     if a == "new":
+        # Yangi user /start'siz yozdi: yaratamiz va QAYTA tekshiramiz (bepul sinov o'chiq bo'lsa — dostup yo'q)
         create_user(tid, update.effective_user.full_name, update.effective_user.username or "")
-        return True
+        a = check_access(tid)
+        if a in ("ok", "new"):
+            return True
     if a == "blocked":
         await update.message.reply_text("Sizning kirishingiz cheklangan.")
         return False
     if a == "expired":
+        # Segment «Faol, lekin dostupsiz»: yozishga urinishni qayd qilamiz
+        try:
+            mark_denied(tid)
+        except Exception as e:
+            logger.error(f"mark_denied: {e}")
         if never_had_access(get_user(tid)):
             await update.message.reply_text(gs("no_access_text") or NO_ACCESS_TEXT, reply_markup=access_keyboard())
         else:
@@ -1210,6 +1220,63 @@ async def on_error(update, context):
         pass
 
 
+# ===== SO'ROVNOMA =====
+async def send_survey_question(bot, tid, survey, q):
+    """Bitta savolni Telegram poll (anonim emas) qilib yuboradi va poll_id ni eslab qoladi."""
+    total = len(survey["questions"])
+    idx = next((i for i, x in enumerate(survey["questions"]) if x["id"] == q["id"]), 0)
+    prefix = f"{idx + 1}/{total} · "
+    text = q["text"] if len(prefix + q["text"]) > SV.Q_MAX else prefix + q["text"]
+    msg = await bot.send_poll(chat_id=tid, question=text, options=q["options"], is_anonymous=False,
+                              allows_multiple_answers=bool(q.get("multi")))
+    await asyncio.to_thread(SV.remember_poll, msg.poll.id, survey["id"], q["id"], tid)
+
+
+async def survey_join_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Taklif xabaridagi «Qatnashaman» tugmasi: faqat shu bosilganda 1-savol boradi."""
+    q = update.callback_query
+    uid = q.from_user.id
+    try:
+        sid = int(q.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await q.answer(); return
+    st, ques = await asyncio.to_thread(SV.join, sid, uid)
+    if st == "ok":
+        await q.answer("Rahmat! 1-savol pastda 👇")
+        try:
+            await q.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await send_survey_question(context.bot, uid, SV.get_survey(sid), ques)
+    elif st == "already":
+        await q.answer("Siz allaqachon qatnashyapsiz — savolga javob bering 👇")
+        if ques:
+            await send_survey_question(context.bot, uid, SV.get_survey(sid), ques)
+    elif st == "done":
+        await q.answer("Siz bu so'rovnomani tugatgansiz. Rahmat!", show_alert=True)
+    else:
+        await q.answer("Bu so'rovnoma yakunlangan.", show_alert=True)
+
+
+async def survey_poll_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Poll javobi: saqlanadi, keyin KEYINGI savol yuboriladi (oldingisiga javobsiz keyingisi bormaydi)."""
+    pa = update.poll_answer
+    if not pa or not pa.user:
+        return
+    tid = pa.user.id
+    s, nxt, done = await asyncio.to_thread(SV.record_answer, pa.poll_id, tid, list(pa.option_ids or []))
+    if not s:
+        return
+    if nxt:
+        await send_survey_question(context.bot, tid, s, nxt)
+    elif done:
+        reward = await asyncio.to_thread(SV.take_reward, s["id"], tid)
+        text = (s.get("thanks_text") or "Rahmat! Javoblaringiz qabul qilindi.").strip()
+        if reward and reward != "permanent":
+            text += f"\n\n🎁 Premium {reward} gacha ochildi."
+        await context.bot.send_message(chat_id=tid, text=text)
+
+
 def build_app():
     app = Application.builder().token(TOKEN).build()
     app.add_error_handler(on_error)
@@ -1223,5 +1290,7 @@ def build_app():
     app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, webapp_data))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.VOICE, handle_voice))
+    app.add_handler(CallbackQueryHandler(survey_join_cb, pattern=r"^sv:"))
     app.add_handler(CallbackQueryHandler(handle_callback))
+    app.add_handler(PollAnswerHandler(survey_poll_answer))
     return app
