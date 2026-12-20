@@ -25,7 +25,7 @@ def lr(f):
     return d
 
 
-S = """<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Zamira Admin</title>
+S = """<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Zamira Admin</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.44.0/tabler-icons.min.css">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}body{font-family:system-ui,sans-serif;background:#f5f7fb;font-size:14px}
@@ -69,7 +69,39 @@ input,select,textarea{width:100%;padding:8px 10px;border:1px solid #e0e4ef;borde
 .btn-danger{width:100%;background:#fde8ea;color:#c42b3a;font-weight:600}
 .btn-danger:hover{background:#fbd4d8}
 .muted{color:#7a8398;font-size:12px}
-</style></head><body><div class="lay">
+.mtop,.ovl{display:none}
+/* ===== Telefon (860px dan tor) ===== */
+@media (max-width:860px){
+  body{font-size:15px}
+  .mtop{display:flex;position:sticky;top:0;z-index:150;height:52px;align-items:center;gap:6px;padding:0 10px 0 4px;background:#fff;border-bottom:1px solid #e8ecf6}
+  .mtop .hb{width:44px;height:44px;border:0;background:none;display:flex;align-items:center;justify-content:center;cursor:pointer}
+  .mtop .ml{font-weight:700;font-size:16px;color:#1f54e0}
+  .sb{z-index:210;width:264px;overflow-y:auto;transform:translateX(-100%);transition:transform .2s ease;box-shadow:0 0 40px rgba(20,24,40,.25)}
+  body.nav-open .sb{transform:none}
+  body.nav-open .ovl{display:block;position:fixed;inset:0;background:rgba(20,24,40,.45);z-index:200}
+  a.n{padding:13px 20px;font-size:15px}a.n i{font-size:19px}
+  .mn{margin-left:0;padding:14px 12px 28px}
+  .tt{font-size:18px;margin-bottom:14px}
+  .two{grid-template-columns:1fr}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.kpi{padding:12px}.kpi .n{font-size:22px}
+  .ch{flex-wrap:wrap;gap:8px;padding:12px 14px}.ch form{flex-wrap:wrap}
+  .cb{padding:14px}
+  .cb table,.card>table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  th,td{white-space:nowrap}
+  input,select,textarea{font-size:16px;padding:10px 12px}
+  .btn{min-height:40px;display:inline-flex;align-items:center;justify-content:center;padding:8px 14px}
+  .btn.bs{min-height:34px;padding:4px 10px}
+  .mn form[style*="display:flex"]{flex-wrap:wrap}
+  .mn .fg[style*="width:"]{width:100%!important;flex:1 1 100%}
+  .modal-bg{align-items:flex-end;padding:0}
+  .modal{max-width:none;border-radius:16px 16px 0 0;max-height:92vh}
+  .opt-row{padding:12px 0;font-size:15px}
+  .inb-m{height:calc(100vh - 52px)!important}
+}
+</style></head><body>
+<div class="mtop"><button class="hb" type="button" aria-label="Menyu" onclick="document.body.classList.add('nav-open')"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#141a2b" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><span class="ml">Zamira Admin</span></div>
+<div class="ovl" onclick="document.body.classList.remove('nav-open')"></div>
+<div class="lay">
 <div class="sb"><div class="lg">🤖 Zamira Admin</div>
 <a href="/admin" class="n {%dash%}"><i class="ti ti-chart-bar"></i> Dashboard</a>
 <a href="/admin/chats" class="n {%chats%}"><i class="ti ti-messages"></i> Suhbatlar</a>
@@ -118,9 +150,9 @@ def login():
            request.form.get("password")==(gs("admin_password") or "zamira2024"):
             session["ok"] = True; return redirect("/admin")
         err = "<p style='color:red;margin-bottom:10px'>Noto'g'ri</p>"
-    return f"""<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Login</title>
+    return f"""<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><meta charset="UTF-8"><title>Login</title>
     <style>*{{box-sizing:border-box}}body{{font-family:system-ui;background:#f0f4ff;display:flex;align-items:center;justify-content:center;min-height:100vh}}
-    .c{{background:#fff;border-radius:14px;padding:36px 32px;width:340px;border:1px solid #e8ecf6}}
+    .c{{background:#fff;border-radius:14px;padding:36px 32px;width:340px;max-width:calc(100vw - 32px);border:1px solid #e8ecf6}}
     h2{{font-size:18px;font-weight:700;margin-bottom:20px;text-align:center;color:#1a1a2e}}
     label{{font-size:12px;color:#5a6070;display:block;margin-bottom:4px}}
     input{{width:100%;padding:9px 12px;border:1px solid #e0e4ef;border-radius:8px;font-size:13px;margin-bottom:14px}}

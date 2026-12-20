@@ -389,7 +389,7 @@ HELP_TEXT = ("❓ *Yordam*\n\n"
              "📚 *Mavzu tanlash* — tayyor mavzu bo'yicha gaplashing\n"
              "💬 *Erkin suhbat* — xohlagan narsa haqida\n"
              "🎤 Ovoz yuborsangiz ham bo'ladi, men ovoz bilan javob beraman\n"
-             "🎯 Har suhbatda 5 ta so'z va 5 ta ibora beriladi. /finish — natijani ko'rish, /lugat — o'rganganlaringiz\n"
+             "🎯 Har suhbatda 5 ta so'z va 5 ta ibora beriladi (Premium'da 10 tadan). /finish — natijani ko'rish, /lugat — o'rganganlaringiz\n"
              "🎟 /promo — promokod kiritish\n"
              "🔄 /reset — suhbatni boshidan boshlash\n"
              "📋 /menu — menyuni ochish")
@@ -496,8 +496,9 @@ async def start_topic(message, context, uid, topic_id):
     fixed = None
     if lesson:
         fixed = pick_daily_targets(
-            lesson, get_review_items(uid, title, "word", 2), get_review_items(uid, title, "phrase", 2),
-            get_seen_ru(uid, "word", title, 500), get_seen_ru(uid, "phrase", title, 500), 5, 5)
+            lesson, get_review_items(uid, title, "word", 2 if target_size(uid) <= 5 else 4),
+            get_review_items(uid, title, "phrase", 2 if target_size(uid) <= 5 else 4),
+            get_seen_ru(uid, "word", title, 500), get_seen_ru(uid, "phrase", title, 500), target_size(uid), target_size(uid))
         if not (fixed[0] or fixed[1]):
             fixed = None
     else:
@@ -743,6 +744,12 @@ def _parse_json_obj(text):
     return json.loads(text[i:j + 1])
 
 
+def target_size(uid):
+    """Bir suhbatdagi maqsad so'z va iboralar soni: Premium — 10 tadan, qolganlar — 5 tadan."""
+    u = get_user(uid)
+    return 10 if (u and u["status"] == "premium") else 5
+
+
 def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     sys = ("Ты методист русского языка для узбекоязычных учеников. Верни СТРОГО JSON без пояснений вида "
            '{"words":[{"ru":"...","uz":"..."}],"phrases":[{"ru":"...","uz":"..."}]}. '
@@ -753,11 +760,12 @@ def _gen_targets_sync(title, desc, level, need_w=5, need_p=5, avoid=None):
     usr = f"Тема: {title}. Описание: {desc}"
     if avoid:
         usr += "\nНе используй эти слова и фразы, они уже были: " + "; ".join(avoid[:80])
-    raw = _groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}], max_tokens=700)
+    raw = _groq_complete([{"role": "system", "content": sys}, {"role": "user", "content": usr}],
+                         max_tokens=700 if max(need_w, need_p) <= 5 else 1400)
     data = _parse_json_obj(raw)
     def clean(items):
         out = []
-        for it in items[:8]:
+        for it in items[:max(need_w, need_p) + 3]:
             ru = str(it.get("ru", "")).strip(); uz = str(it.get("uz", "")).strip()
             if ru: out.append({"ru": ru, "uz": uz})
         return out
@@ -775,7 +783,8 @@ def _targets_suffix(words, phrases):
 
 
 async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True, heading=None):
-    """Suhbat boshida 5 so'z + 5 iborani tanlaydi, foydalanuvchiga ko'rsatadi va AI ko'rsatmasiga qo'shadi.
+    """Suhbat boshida so'z va iboralarni tanlaydi (Premium — 10+10, qolganlar — 5+5), foydalanuvchiga ko'rsatadi
+    va AI ko'rsatmasiga qo'shadi.
     fixed=(words, phrases, n_review_w, n_review_p) berilsa — AI o'ylab topmaydi (kunlik dars lug'atidan).
     Xato bo'lsa jimgina o'tkazib yuboriladi (suhbat baribir boshlanadi)."""
     clear_targets(uid)
@@ -784,11 +793,13 @@ async def setup_targets(message, uid, title, desc, level, fixed=None, tail=True,
         rev_w, rev_p = words[:nrw], phrases[:nrp]
     else:
         # Oldin ishlatilmagan (❌) so'z/iboralar shu mavzuga qaytsin, qolgani yangi bo'lsin
-        rev_w = get_review_items(uid, title, "word", 2)
-        rev_p = get_review_items(uid, title, "phrase", 2)
+        n = target_size(uid)
+        n_rev = 2 if n <= 5 else 4
+        rev_w = get_review_items(uid, title, "word", n_rev)
+        rev_p = get_review_items(uid, title, "phrase", n_rev)
         avoid = get_seen_ru(uid, "word", title) + get_seen_ru(uid, "phrase", title)
         try:
-            new_w, new_p = await asyncio.to_thread(_gen_targets_sync, title, desc, level, 5 - len(rev_w), 5 - len(rev_p), avoid)
+            new_w, new_p = await asyncio.to_thread(_gen_targets_sync, title, desc, level, n - len(rev_w), n - len(rev_p), avoid)
         except Exception as e:
             logger.error(f"setup_targets: {e}")
             return

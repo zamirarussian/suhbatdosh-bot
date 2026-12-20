@@ -106,11 +106,23 @@ def check_promo_expiry():
     conn.close()
 
 
+def run_scheduled_surveys():
+    """Rejalashtirilgan so'rovnomalar: vaqti kelsa taklif xabarlari yuboriladi."""
+    try:
+        from surveys import run_due_schedules
+        started = run_due_schedules()
+        if started:
+            logger.info(f"Rejalashtirilgan so'rovnoma(lar) yuborilmoqda: {started}")
+    except Exception as e:
+        logger.error(f"run_scheduled_surveys: {e}")
+
+
 def start_scheduler():
     s = BackgroundScheduler()
     s.add_job(daily_message, "interval", minutes=1)
     s.add_job(check_trial_expired, "interval", hours=1)
     s.add_job(check_promo_expiry, "interval", hours=1)
+    s.add_job(run_scheduled_surveys, "interval", minutes=1)
     s.start()
     logger.info("Scheduler ishga tushdi")
     return s

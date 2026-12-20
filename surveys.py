@@ -9,9 +9,19 @@ Oqim:
 Telegram cheklovlari: savol 300 belgigacha, variantlar 2-10 ta, har biri 100 belgigacha.
 """
 import json
-from datetime import datetime
+import os
+import threading
+import time
+from datetime import datetime, timedelta, timezone
 
-from database import db
+from database import db, _add_col
+
+# Toshkent: UTC+5, yozgi vaqt yo'q — tzdata'ga bog'lanmaslik uchun qat'iy siljish
+TASHKENT = timezone(timedelta(hours=5))
+
+
+def now_tashkent():
+    return datetime.now(TASHKENT).replace(tzinfo=None)
 
 Q_MAX, OPT_MAX, OPTS_MIN, OPTS_MAX = 300, 100, 2, 10
 
@@ -24,6 +34,8 @@ def init_surveys(c):
         filters TEXT DEFAULT '{}', status TEXT DEFAULT 'draft',
         created_at TEXT DEFAULT (datetime('now')), sent_at TEXT
     )""")
+    # Rejalashtirilgan yuborish vaqti (Toshkent vaqti, 'YYYY-MM-DD HH:MM'); status='scheduled'
+    _add_col(c, "surveys", "scheduled_at", "TEXT")
     c.execute("""CREATE TABLE IF NOT EXISTS survey_questions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         survey_id INTEGER, ord INTEGER, text TEXT, options TEXT, multi INTEGER DEFAULT 0
@@ -265,3 +277,88 @@ def take_reward(sid, tid):
     add_payment(tid, "sovga", days=s["reward_days"], note=f"So'rovnoma: {s['title']}", c=c)
     c.commit(); c.close()
     return until or "permanent"
+
+
+# ===================== YUBORISH =====================
+def _post(method, **kw):
+    import requests
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{os.environ.get('TELEGRAM_TOKEN', '')}/{method}", json=kw, timeout=15)
+        return r.json()
+    except Exception as e:
+        return {"ok": False, "description": str(e)}
+
+
+def invite_markup(s):
+    return {"inline_keyboard": [[{"text": s["button_text"] or "Qatnashaman", "callback_data": f"sv:{s['id']}"}]]}
+
+
+def send_invite(s, tid, test=False):
+    """Faqat taklif xabari (tugma bilan). Savollar tugma bosilgandagina boradi."""
+    if not add_recipient(s["id"], tid, test=test):
+        return True  # allaqachon taklif qilingan
+    r = _post("sendMessage", chat_id=tid, text=s["intro_text"], reply_markup=invite_markup(s))
+    if not r.get("ok"):
+        remove_recipient(s["id"], tid)
+        return False
+    return True
+
+
+def send_all(sid):
+    """Segmentdagi hammaga taklif. Telegram cheklovi ~30 xabar/soniya — biz 20 tadan oshmaymiz."""
+    from payments_segments import segment_ids
+    s = get_survey(sid)
+    try:
+        for tid in segment_ids(s["filters"]):
+            cur = get_survey(sid)
+            if cur and cur["status"] == "stopped":
+                return
+            send_invite(s, tid)
+            time.sleep(0.05)
+    finally:
+        cur = get_survey(sid)
+        if cur and cur["status"] == "sending":
+            set_status(sid, "active")
+
+
+def start_sending(sid):
+    """Fon oqimida yuborishni boshlaydi (adminkadan darhol yoki rejalashtiruvchidan)."""
+    set_status(sid, "sending")
+    threading.Thread(target=send_all, args=(sid,), daemon=True).start()
+
+
+def schedule(sid, when):
+    """when: 'YYYY-MM-DDTHH:MM' yoki 'YYYY-MM-DD HH:MM' (Toshkent vaqti). Natija: (True, matn) | (False, xato)."""
+    try:
+        dt = datetime.strptime((when or "").strip().replace("T", " ")[:16], "%Y-%m-%d %H:%M")
+    except ValueError:
+        return False, "Sana va vaqtni to'g'ri kiriting."
+    if dt <= now_tashkent() + timedelta(minutes=1):
+        return False, "Rejalashtirilgan vaqt hozirdan keyin bo'lishi kerak (Toshkent vaqti)."
+    c = db()
+    c.execute("UPDATE surveys SET status='scheduled', scheduled_at=? WHERE id=?", (dt.strftime("%Y-%m-%d %H:%M"), sid))
+    c.commit(); c.close()
+    return True, dt.strftime("%d.%m.%Y %H:%M")
+
+
+def unschedule(sid):
+    c = db()
+    c.execute("UPDATE surveys SET status='draft', scheduled_at=NULL WHERE id=? AND status='scheduled'", (sid,))
+    c.commit(); c.close()
+
+
+def run_due_schedules():
+    """Rejalashtiruvchi har daqiqada chaqiradi: vaqti kelgan so'rovnomalarni yuboradi."""
+    now = now_tashkent().strftime("%Y-%m-%d %H:%M")
+    c = db()
+    rows = c.execute("SELECT id FROM surveys WHERE status='scheduled' AND scheduled_at <= ?", (now,)).fetchall()
+    # Ikki marta ishga tushmasligi uchun avval holatni almashtiramiz
+    started = []
+    for r in rows:
+        cur = c.execute("UPDATE surveys SET status='sending', sent_at=datetime('now') WHERE id=? AND status='scheduled'", (r["id"],))
+        if cur.rowcount:
+            started.append(r["id"])
+    c.commit(); c.close()
+    for sid in started:
+        threading.Thread(target=send_all, args=(sid,), daemon=True).start()
+    return started

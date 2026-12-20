@@ -21,15 +21,6 @@ import words as W
 TG = f"https://api.telegram.org/bot{TOKEN}"
 
 
-def _post(method, **kw):
-    import requests
-    try:
-        r = requests.post(f"{TG}/{method}", json=kw, timeout=15)
-        return r.json()
-    except Exception as e:
-        return {"ok": False, "description": str(e)}
-
-
 def esc(x):
     return _h.escape(str(x if x is not None else ""))
 
@@ -247,13 +238,22 @@ def segments_page():
 # ======================================================================
 #  SO'ROVNOMALAR
 # ======================================================================
-STATUS_UZ = {"draft": ("Qoralama", "#4a5368", "#eef0f5"), "sending": ("Yuborilmoqda", "#8a4b00", "#fff1e0"),
+STATUS_UZ = {"draft": ("Qoralama", "#4a5368", "#eef0f5"), "scheduled": ("Rejalashtirilgan", "#1f54e0", "#eaf0fd"),
+             "sending": ("Yuborilmoqda", "#8a4b00", "#fff1e0"),
              "active": ("Ketyapti", "#0d6b47", "#e2f5ec"), "stopped": ("To'xtatilgan", "#4a5368", "#eef0f5")}
 
 
 def _pill(status):
     t, c, b = STATUS_UZ.get(status, (status, "#4a5368", "#eef0f5"))
     return f'<span style="font-size:12px;font-weight:600;color:{c};background:{b};padding:4px 10px;border-radius:999px">{t}</span>'
+
+
+def _fmt_dt(v):
+    try:
+        from datetime import datetime as _dt
+        return _dt.strptime(v[:16], "%Y-%m-%d %H:%M").strftime("%d.%m.%Y %H:%M")
+    except (TypeError, ValueError):
+        return esc(v or "")
 
 
 EMPTY_SURVEYS = '<div class="card" style="max-width:720px"><div class="cb muted">Hali so\'rovnoma yo\'q.</div></div>'
@@ -267,14 +267,18 @@ def surveys_page():
         sent = s["n_sent"] or 0
         pj = round(100 * (s["n_joined"] or 0) / sent) if sent else 0
         pd = round(100 * (s["n_done"] or 0) / sent) if sent else 0
-        main_btn = (f'<a class="btn bp" href="/admin/surveys/{s["id"]}/results">Natijalar</a>' if s['status'] != 'draft'
+        main_btn = (f'<a class="btn bp" href="/admin/surveys/{s["id"]}/results">Natijalar</a>' if s['status'] not in ('draft', 'scheduled')
                     else f'<a class="btn bp" href="/admin/surveys/{s["id"]}">Tahrirlash</a>')
+        if s['status'] == 'scheduled' and s.get('scheduled_at'):
+            when = '⏰ ' + _fmt_dt(s['scheduled_at']) + ' da yuboriladi (Toshkent vaqti)'
+        else:
+            when = esc((s['sent_at'] or s['created_at'] or '')[:10])
         stop_btn = ('<form method="POST" action="/admin/surveys/%d/stop" style="margin:0" '
                     'onsubmit="return confirm(\'So\\\'rovnoma to\\\'xtatilsinmi? Yangi qatnashuvchi qabul qilinmaydi.\')">'
                     '<button class="btn bo">To\'xtatish</button></form>' % s["id"]) if s['status'] in ('active', 'sending') else ''
         items += f"""<div class="card" style="max-width:720px"><div class="cb">
         <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div style="font-size:16px;font-weight:700">{esc(s['title'])}</div>{_pill(s['status'])}</div>
-        <div class="muted" style="font-size:13px;margin:6px 0 12px">{s['n_q']} ta savol · {esc((s['sent_at'] or s['created_at'] or '')[:10])}</div>
+        <div class="muted" style="font-size:13px;margin:6px 0 12px">{s['n_q']} ta savol · {when}</div>
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
         <div><div style="font-size:20px;font-weight:700">{sent}</div><div class="muted">taklif yuborildi</div></div>
         <div><div style="font-size:20px;font-weight:700">{s['n_joined'] or 0}</div><div class="muted">qatnashdi · {pj}%</div></div>
@@ -323,7 +327,7 @@ def survey_edit(sid=None):
     s = SV.get_survey(sid) if sid else None
     if sid and not s:
         return redirect("/admin/surveys")
-    locked = bool(s and s["status"] != "draft")
+    locked = bool(s and s["status"] not in ("draft", "scheduled"))
     msg = ""
     if request.method == "POST" and not locked:
         title = (request.form.get("title") or "").strip() or "So'rovnoma"
@@ -356,9 +360,21 @@ def survey_edit(sid=None):
             if not n:
                 msg = '<div class="al" style="background:#fde8ea;color:#b3261e">Segmentda hech kim yo\'q.</div>'
             else:
-                SV.set_status(sid, "sending")
-                threading.Thread(target=_send_all, args=(sid,), daemon=True).start()
+                SV.start_sending(sid)
                 return redirect("/admin/surveys")
+        elif act == "schedule":
+            if not len(PS.segment_ids(f)):
+                msg = '<div class="al" style="background:#fde8ea;color:#b3261e">Segmentda hech kim yo\'q.</div>'
+            else:
+                okk, info = SV.schedule(sid, request.form.get("when"))
+                if okk:
+                    return redirect("/admin/surveys")
+                msg = '<div class="al" style="background:#fde8ea;color:#b3261e">' + esc(info) + '</div>'
+        elif act == "unschedule":
+            SV.unschedule(sid)
+            msg = '<div class="al">Rejalashtirish bekor qilindi — so\'rovnoma qoralamaga qaytdi.</div>'
+        elif s["status"] == "scheduled":
+            msg = '<div class="al">✅ Saqlandi. Rejalashtirilgan vaqt o\'zgarmadi.</div>' 
         else:
             msg = '<div class="al">✅ Saqlandi</div>'
     from database import gs
@@ -374,12 +390,23 @@ def survey_edit(sid=None):
     reward_opts = ''.join('<option value="%d"%s>%s</option>' % (d, " selected" if int(s["reward_days"] or 0) == d else "", l)
                           for d, l in [(0, "Sovg'asiz"), (1, "1 kun Premium"), (3, "3 kun Premium"), (7, "7 kun Premium")])
     test_tid = esc(gs('survey_test_tid') or '')
-    bottom = '' if locked else f'''<div class="card"><div class="cb">
+    sched_now = (s.get("scheduled_at") or "").replace(" ", "T") if s.get("status") == "scheduled" else ""
+    default_when = (SV.now_tashkent() + __import__("datetime").timedelta(days=1)).strftime("%Y-%m-%dT09:00")
+    sched_note = (f'''<div class="info" style="background:#eaf0fd">⏰ {_fmt_dt(s["scheduled_at"])} da avtomatik yuboriladi (Toshkent vaqti).
+    <button class="btn bo bs" name="act" value="unschedule" style="margin-left:auto">Bekor qilish</button></div>''' if sched_now else "")
+    bottom = '' if locked else f'''<div class="card"><div class="ch">Qachon yuboriladi</div><div class="cb">
+    {sched_note}
+    <div class="fg"><label>Rejalashtirish — sana va vaqt (Toshkent vaqti)</label>
+    <input type="datetime-local" name="when" value="{sched_now or default_when}" style="max-width:260px"></div>
+    <button class="btn bo" name="act" value="schedule" onclick="return confirm('Taklif xabari tanlangan vaqtda yuborilsinmi?')">⏰ Rejalashtirish</button>
+    <div class="muted" style="margin-top:8px">Yoki pastdagi «Yuborish» bilan hoziroq yuboring.</div>
+    </div></div>
+    <div class="card"><div class="cb">
     <div class="fg"><label>Avval o'zimga sinab ko'rish — Telegram ID'ingiz</label><input name="test_tid" value="{test_tid}" placeholder="masalan 123456789"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
     <button class="btn bo" name="act" value="save">Saqlash</button>
     <button class="btn bo" name="act" value="test">Avval o'zimga sinab ko'rish</button>
-    <button class="btn bp" name="act" value="send" id="sendb" onclick="return confirm('Taklif xabari segmentdagi hammaga yuborilsinmi?')">Yuborish</button>
+    <button class="btn bp" name="act" value="send" id="sendb" onclick="return confirm('Taklif xabari segmentdagi hammaga HOZIR yuborilsinmi?')">Hoziroq yuborish</button>
     </div></div></div>'''
     qjson_safe = qjson.replace("</", "<\\/")
     widget = seg_widget(s['filters'])
@@ -442,40 +469,14 @@ def survey_edit(sid=None):
       if(t.dataset.od!==undefined){{ var p=t.dataset.od.split('_'); Q[+p[0]].o.splice(+p[1],1); draw(); }}
     }});
     var ab=document.getElementById('addq'); if(ab) ab.onclick=function(){{ Q.push({{t:'',o:['',''],m:false}}); draw(); }};
-    document.addEventListener('sg-count',function(ev){{ var b=document.getElementById('sendb'); if(b) b.textContent=ev.detail+' kishiga yuborish'; }});
+    document.addEventListener('sg-count',function(ev){{ var b=document.getElementById('sendb'); if(b) b.textContent='Hoziroq yuborish · '+ev.detail+' kishi'; }});
     draw();
     </script>"""
     return pg(content, "surv")
 
 
-def _invite_markup(s):
-    return {"inline_keyboard": [[{"text": s["button_text"] or "Qatnashaman", "callback_data": f"sv:{s['id']}"}]]}
-
-
 def _send_invite(s, tid, test=False):
-    if not SV.add_recipient(s["id"], tid, test=test):
-        return True  # allaqachon taklif qilingan
-    r = _post("sendMessage", chat_id=tid, text=s["intro_text"], reply_markup=_invite_markup(s))
-    if not r.get("ok"):
-        SV.remove_recipient(s["id"], tid)
-        return False
-    return True
-
-
-def _send_all(sid):
-    """Fon oqimida: segmentdagi hammaga taklif. Telegram cheklovi ~30 xabar/soniya — biz 20 tadan oshmaymiz."""
-    s = SV.get_survey(sid)
-    try:
-        for tid in PS.segment_ids(s["filters"]):
-            cur = SV.get_survey(sid)
-            if cur and cur["status"] == "stopped":
-                return
-            _send_invite(s, tid)
-            time.sleep(0.05)
-    finally:
-        cur = SV.get_survey(sid)
-        if cur and cur["status"] == "sending":
-            SV.set_status(sid, "active")
+    return SV.send_invite(s, tid, test=test)
 
 
 @app.route("/admin/surveys/<int:sid>/stop", methods=["POST"])
