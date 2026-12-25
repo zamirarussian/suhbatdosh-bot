@@ -341,7 +341,19 @@ def survey_edit(sid=None):
         if not intro:
             errs.insert(0, "Taklif xabari bo'sh.")
         sid = SV.save_survey(sid, title, intro, button, thanks, reward, f, qs)
+        up = request.files.get("photo")
+        if up and up.filename:
+            okp, perr = SV.set_photo(sid, up.read())
+            if not okp:
+                errs.insert(0, perr)
+        elif request.form.get("photo_rm") == "1":
+            SV.clear_photo(sid)
         s = SV.get_survey(sid)
+        lim = SV.text_limit(s)
+        if len(intro) > lim:
+            errs.insert(0, f"Taklif xabari {len(intro)} belgi — " +
+                        (f"rasm bilan {lim} belgidan oshmasligi kerak (Telegram cheklovi). Matnni qisqartiring yoki rasmni olib tashlang."
+                         if lim == SV.CAPTION_MAX else f"{lim} belgidan oshmasligi kerak."))
         act = request.form.get("act")
         if errs:
             msg = '<div class="al" style="background:#fde8ea;color:#b3261e">Saqlandi, lekin yuborishdan oldin tuzating:<br>• ' + "<br>• ".join(esc(e) for e in errs) + "</div>"
@@ -352,7 +364,8 @@ def survey_edit(sid=None):
                 ss("survey_test_tid", tid)
                 ok = _send_invite(s, int(tid), test=True)
                 msg = '<div class="al">✅ Sinov taklifi yuborildi: ' + esc(tid) + '. Telegramda «' + esc(button) + '» ni bosib ko\'ring.</div>' if ok else \
-                      '<div class="al" style="background:#fde8ea;color:#b3261e">❌ Yuborilmadi — shu ID botga /start bosganmi?</div>'
+                      '<div class="al" style="background:#fde8ea;color:#b3261e">❌ Yuborilmadi — shu ID botga /start bosganmi?' + \
+                      (' <span class="muted">(Telegram: ' + esc(SV.last_error) + ')</span>' if SV.last_error else '') + '</div>'
             else:
                 msg = '<div class="al" style="background:#fde8ea;color:#b3261e">Sinov uchun Telegram ID kiriting.</div>'
         elif act == "send":
@@ -408,14 +421,38 @@ def survey_edit(sid=None):
     <button class="btn bo" name="act" value="test">Avval o'zimga sinab ko'rish</button>
     <button class="btn bp" name="act" value="send" id="sendb" onclick="return confirm('Taklif xabari segmentdagi hammaga HOZIR yuborilsinmi?')">Hoziroq yuborish</button>
     </div></div></div>'''
+    has_ph = bool(sid) and SV.has_photo(s)
+    ph_img = (f'<img id="phprev" src="/admin/surveys/{sid}/photo?v={esc(str(s.get("photo_path") or s.get("photo_file_id") or ""))[-12:]}" '
+              'style="display:block;max-width:100%;max-height:260px;border-radius:10px;border:1px solid #e3e7ef;margin-bottom:8px">') if has_ph else \
+             '<img id="phprev" style="display:none;max-width:100%;max-height:260px;border-radius:10px;border:1px solid #e3e7ef;margin-bottom:8px">'
+    if locked:
+        photo_block = ph_img if has_ph else '<div class="muted">Rasmsiz</div>'
+    else:
+        photo_block = ph_img + ('<input type="file" name="photo" id="phin" accept="image/jpeg,image/png,image/webp">'
+                                '<div class="muted" style="font-size:12px;margin-top:4px">JPG, PNG yoki WEBP, 10 MB gacha. Rasm bilan matn 1024 belgigacha bo\'ladi.</div>'
+                                + ('<label style="display:flex;gap:6px;align-items:center;margin-top:6px;font-weight:400"><input type="checkbox" name="photo_rm" value="1" id="phrm" style="width:auto"> Rasmni olib tashlash</label>' if has_ph else ''))
+    photo_js = f"""<script>(function(){{
+var HAS={'true' if has_ph else 'false'},t=document.getElementById('intro'),l=document.getElementById('ilim'),
+ inp=document.getElementById('phin'),rm=document.getElementById('phrm'),pv=document.getElementById('phprev');
+function lim(){{return ((HAS&&!(rm&&rm.checked))||(inp&&inp.files&&inp.files.length))?1024:4096;}}
+function upd(){{if(!t||!l)return;var n=t.value.length,m=lim();l.textContent=n+' / '+m+(m==1024?' (rasm bilan)':'');l.style.color=n>m?'#b3261e':'';}}
+if(t)t.addEventListener('input',upd);
+if(rm)rm.addEventListener('change',function(){{if(pv)pv.style.opacity=rm.checked?.3:1;upd();}});
+if(inp)inp.addEventListener('change',function(){{var f=inp.files[0];
+ if(f&&f.size>10*1024*1024){{alert('Rasm 10 MB dan katta');inp.value='';}}
+ else if(f&&pv){{pv.src=URL.createObjectURL(f);pv.style.display='block';pv.style.opacity=1;if(rm)rm.checked=false;}}upd();}});
+upd();}})();</script>"""
     qjson_safe = qjson.replace("</", "<\\/")
     widget = seg_widget(s['filters'])
     content = EDITOR_CSS + f"""<div class="tt"><a href="/admin/surveys" style="color:inherit;text-decoration:none">‹</a> {head_title}</div>
     {msg}{lock_note}
-    <form method="POST" id="sf" style="max-width:720px">
+    <form method="POST" id="sf" enctype="multipart/form-data" style="max-width:720px">
     <div class="card"><div class="cb">
     <div class="fg"><label>Nomi (faqat sizga ko'rinadi)</label><input name="title" value="{esc(s['title'])}" placeholder="Nega Premium olmadingiz?"{dis}></div>
-    <div class="fg"><label>Taklif xabari — avval faqat shu boradi</label><textarea name="intro" rows="3"{dis}>{esc(s['intro_text'])}</textarea></div>
+    <div class="fg"><label>Rasm (ixtiyoriy) — taklif xabari ustida chiqadi</label>
+    {photo_block}</div>
+    <div class="fg"><label>Taklif xabari — avval faqat shu boradi</label><textarea name="intro" id="intro" rows="4"{dis}>{esc(s['intro_text'])}</textarea>
+    <div class="muted" id="ilim" style="text-align:right;font-size:12px;margin-top:4px"></div></div>
     <div class="fg"><label>Tugma matni</label><input name="button" maxlength="60" value="{esc(s['button_text'])}"{dis}></div>
     <div class="info">ℹ Savollar faqat tugmani bosganlarga boradi. Har bir keyingi savol oldingisiga javob berilgandan keyingina keladi.</div>
     </div></div>
@@ -431,6 +468,7 @@ def survey_edit(sid=None):
     <div class="card"><div class="ch">Kimga</div><div class="cb">{widget}</div></div>
     {bottom}
     </form>
+    {photo_js}
     <script>
     var LOCK={str(locked).lower()};
     var Q={qjson_safe};
@@ -475,6 +513,17 @@ def survey_edit(sid=None):
     return pg(content, "surv")
 
 
+@app.route("/admin/surveys/<int:sid>/photo")
+@lr
+def survey_photo(sid):
+    s = SV.get_survey(sid)
+    p = s and s.get("photo_path")
+    if not p or not os.path.exists(p):
+        return "", 404
+    from flask import send_file
+    return send_file(p, max_age=0)
+
+
 def _send_invite(s, tid, test=False):
     return SV.send_invite(s, tid, test=test)
 
@@ -493,6 +542,7 @@ def survey_copy(sid):
     if s:
         nid = SV.save_survey(None, s["title"] + " (nusxa)", s["intro_text"], s["button_text"], s["thanks_text"],
                              s["reward_days"], s["filters"], [(q["text"], q["options"], q["multi"]) for q in s["questions"]])
+        SV.copy_photo(sid, nid)
         return redirect(f"/admin/surveys/{nid}")
     return redirect("/admin/surveys")
 

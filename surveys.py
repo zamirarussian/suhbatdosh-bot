@@ -24,6 +24,10 @@ def now_tashkent():
     return datetime.now(TASHKENT).replace(tzinfo=None)
 
 Q_MAX, OPT_MAX, OPTS_MIN, OPTS_MAX = 300, 100, 2, 10
+CAPTION_MAX, TEXT_MAX = 1024, 4096        # Telegram: rasm izohi 1024, oddiy xabar 4096 belgi
+PHOTO_MAX_BYTES = 10 * 1024 * 1024        # Telegram sendPhoto: 10 MB gacha
+MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(os.environ.get("DB_PATH", "zamira.db"))), "survey_media")
+last_error = ""                            # oxirgi yuborish xatosi (sinov xabarida ko'rsatish uchun)
 
 
 def init_surveys(c):
@@ -36,6 +40,9 @@ def init_surveys(c):
     )""")
     # Rejalashtirilgan yuborish vaqti (Toshkent vaqti, 'YYYY-MM-DD HH:MM'); status='scheduled'
     _add_col(c, "surveys", "scheduled_at", "TEXT")
+    # Taklif xabari rasmi: diskdagi fayl (DB yonidagi survey_media/) + Telegram file_id (bir marta yuklab, keyin qayta ishlatiladi)
+    _add_col(c, "surveys", "photo_path", "TEXT")
+    _add_col(c, "surveys", "photo_file_id", "TEXT")
     c.execute("""CREATE TABLE IF NOT EXISTS survey_questions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         survey_id INTEGER, ord INTEGER, text TEXT, options TEXT, multi INTEGER DEFAULT 0
@@ -279,6 +286,69 @@ def take_reward(sid, tid):
     return until or "permanent"
 
 
+# ===================== RASM =====================
+def image_ext(data):
+    """Faqat JPG / PNG / WEBP qabul qilinadi (fayl boshidagi belgilardan aniqlanadi)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def set_photo(sid, data):
+    """(True, '') | (False, xato matni)."""
+    if not data:
+        return False, "Rasm bo'sh."
+    if len(data) > PHOTO_MAX_BYTES:
+        return False, "Rasm 10 MB dan katta — kichikroq rasm tanlang."
+    ext = image_ext(data)
+    if not ext:
+        return False, "Faqat JPG, PNG yoki WEBP rasm yuklash mumkin."
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    old = (get_survey(sid) or {}).get("photo_path")
+    path = os.path.join(MEDIA_DIR, f"survey_{sid}_{int(time.time())}.{ext}")
+    with open(path, "wb") as f:
+        f.write(data)
+    c = db(); c.execute("UPDATE surveys SET photo_path=?, photo_file_id=NULL WHERE id=?", (path, sid)); c.commit(); c.close()
+    _rm(old)
+    return True, ""
+
+
+def clear_photo(sid):
+    old = (get_survey(sid) or {}).get("photo_path")
+    c = db(); c.execute("UPDATE surveys SET photo_path=NULL, photo_file_id=NULL WHERE id=?", (sid,)); c.commit(); c.close()
+    _rm(old)
+
+
+def copy_photo(src_sid, dst_sid):
+    s = get_survey(src_sid) or {}
+    p = s.get("photo_path")
+    if p and os.path.exists(p):
+        with open(p, "rb") as f:
+            set_photo(dst_sid, f.read())
+    if s.get("photo_file_id"):
+        c = db(); c.execute("UPDATE surveys SET photo_file_id=? WHERE id=?", (s["photo_file_id"], dst_sid)); c.commit(); c.close()
+
+
+def has_photo(s):
+    return bool(s.get("photo_file_id") or (s.get("photo_path") and os.path.exists(s["photo_path"])))
+
+
+def text_limit(s):
+    return CAPTION_MAX if has_photo(s) else TEXT_MAX
+
+
+def _rm(p):
+    try:
+        if p and os.path.exists(p) and os.path.dirname(os.path.abspath(p)) == os.path.abspath(MEDIA_DIR):
+            os.remove(p)
+    except OSError:
+        pass
+
+
 # ===================== YUBORISH =====================
 def _post(method, **kw):
     import requests
@@ -289,6 +359,40 @@ def _post(method, **kw):
         return {"ok": False, "description": str(e)}
 
 
+def _post_file(method, files, **kw):
+    import requests
+    try:
+        data = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in kw.items()}
+        r = requests.post(f"https://api.telegram.org/bot{os.environ.get('TELEGRAM_TOKEN', '')}/{method}",
+                          data=data, files=files, timeout=60)
+        return r.json()
+    except Exception as e:
+        return {"ok": False, "description": str(e)}
+
+
+def _send_photo(s, tid, markup):
+    """Avval saqlangan file_id bilan (tez, qayta yuklamaydi); bo'lmasa fayldan yuklab, file_id ni saqlab qo'yadi."""
+    fid = s.get("photo_file_id")
+    if not fid:
+        c = db(); row = c.execute("SELECT photo_file_id FROM surveys WHERE id=?", (s["id"],)).fetchone(); c.close()
+        fid = row and row[0]
+    if fid:
+        r = _post("sendPhoto", chat_id=tid, photo=fid, caption=s["intro_text"], reply_markup=markup)
+        if r.get("ok") or not (s.get("photo_path") and os.path.exists(s["photo_path"])):
+            return r
+    with open(s["photo_path"], "rb") as f:
+        r = _post_file("sendPhoto", {"photo": (os.path.basename(s["photo_path"]), f)},
+                       chat_id=tid, caption=s["intro_text"], reply_markup=markup)
+    try:
+        sizes = r["result"]["photo"]
+        new_fid = max(sizes, key=lambda x: x.get("file_size", 0) or x.get("width", 0))["file_id"]
+        c = db(); c.execute("UPDATE surveys SET photo_file_id=? WHERE id=?", (new_fid, s["id"])); c.commit(); c.close()
+        s["photo_file_id"] = new_fid
+    except (KeyError, TypeError, ValueError):
+        pass
+    return r
+
+
 def invite_markup(s):
     return {"inline_keyboard": [[{"text": s["button_text"] or "Qatnashaman", "callback_data": f"sv:{s['id']}"}]]}
 
@@ -297,8 +401,14 @@ def send_invite(s, tid, test=False):
     """Faqat taklif xabari (tugma bilan). Savollar tugma bosilgandagina boradi."""
     if not add_recipient(s["id"], tid, test=test):
         return True  # allaqachon taklif qilingan
-    r = _post("sendMessage", chat_id=tid, text=s["intro_text"], reply_markup=invite_markup(s))
+    global last_error
+    last_error = ""
+    if has_photo(s):
+        r = _send_photo(s, tid, invite_markup(s))
+    else:
+        r = _post("sendMessage", chat_id=tid, text=s["intro_text"], reply_markup=invite_markup(s))
     if not r.get("ok"):
+        last_error = str(r.get("description") or "")
         remove_recipient(s["id"], tid)
         return False
     return True
